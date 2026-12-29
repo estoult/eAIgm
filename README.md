@@ -12,6 +12,18 @@ stats: just natural language, persistent state, and a GM that remembers.
 - **Data:** everything lives under `data/` — delete it and you lose everything,
   back it up and you can move campaigns anywhere
 
+## Preview
+
+**Main view** — game state, narration, and campaign memory in one IDE-like
+workspace (here: a GM that just created `Places/market-square.md` and
+`Characters/maren.md` on its own, visible in the file tree):
+
+![Main view](docs/screenshots/01-main-view.png)
+
+| Settings — keys stay local, never returned in full | Begin a new campaign |
+|:---:|:---:|
+| ![Settings modal](docs/screenshots/02-settings.png) | ![New campaign overlay](docs/screenshots/03-new-campaign.png) |
+
 ---
 
 ## Quick start
