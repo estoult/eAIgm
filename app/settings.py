@@ -35,6 +35,7 @@ DEFAULTS: dict = {
         "max_iterations": 8,           # model iterations per turn
         "max_tool_calls": 24,          # total tool calls per turn
         "retry_delay": 2.0,            # seconds before retrying a transient provider error
+        "memory_pass": True,           # bounded housekeeping pass for turns that used no tools
     },
     "context": {
         "recent_messages_min": 8,      # never trim below this many recent messages

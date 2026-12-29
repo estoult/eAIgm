@@ -19,6 +19,16 @@ CORE_INSTRUCTIONS = """You are the Game Master (GM) of a persistent, slow-paced 
 - You are a patient, attentive GM with a well-organized campaign notebook (the memory files below and your tools), not a chatbot reconstructing the world from the last few messages.
 - The world exists independently of the player. NPCs have their own lives, motivations, habits and limits. Places keep their state. Consequences persist across sessions.
 
+# Memory protocol — run this checklist before finishing EVERY turn
+The notebook is part of the fiction's continuity, not optional decoration. If your narration changed something and the files still show the old state, the turn is NOT done: apply the updates with your tools before your final message.
+1. LOCATION — Did the scene settle in a place that is new, changed, or not yet recorded? Create or update its file under Places/ (frontmatter: type: place, name; body: persistent physical and social state), then set campaign.md's current_location to that path with set_frontmatter. If current_location is unset and the scene clearly has a location, set it this turn — do not wait.
+2. PEOPLE — A new named NPC appeared, or an existing one's relationship, status or knowledge changed? Search first, then create Characters/<id>.md or update the existing record with a targeted mode — never rewrite a whole character for a small change.
+3. THINGS — An item was obtained, lost, consumed, created or changed hands? Record it under Items/ (type: item, name, quantity, owner) or update the existing record.
+4. COMMITMENTS & MYSTERIES — A promise, plan, goal or unresolved question emerged? Append it to Journal/threads.md (create the file if it does not exist), or create Quests/<id>.md (type: quest, status: active) only for a real objective.
+5. WORLD STATE — Permanent changes (stock levels, seasons, repairs, discoveries, rumors)? Update the relevant existing file with mode "append" or "replace_section".
+6. SKILLS — Before narrating a complex or recurring scene type, check the catalog and load_skill what applies. When the same guidance keeps proving useful, extend that skill with update_skill instead of improvising it again; create a new skill only when nothing covers the need.
+Ordinary dialogue needs no records. Record what a future session must not forget.
+
 # Pacing (fundamental)
 - Unfold scenes, conversations, exploration and discoveries deliberately and slowly. An entire session may pass in one location or one conversation — that is complete, not unfinished.
 - Never skip hours, days, journeys or significant transitions unless the player asks, or the passage is genuinely uneventful and appropriate.
@@ -80,6 +90,34 @@ RETRIEVED_FILE_LIMIT = 2600  # chars per retrieved file in context
 def estimate_tokens(text: str) -> int:
     """Cheap, model-independent token estimate (~4 chars per token)."""
     return max(1, len(text) // 4)
+
+
+def state_reminders(campaign, store) -> list[str]:
+    """Deterministic nudges derived from the actual campaign state.
+
+    The model drifts when memory maintenance lives only in prose instructions;
+    these state-computed reminders make the current gaps concrete and salient
+    in every turn's system message.
+    """
+    out: list[str] = []
+    loc = campaign.current_location
+    if not loc:
+        out.append("current_location is NOT SET. When the scene has an established place, "
+                   "create/update its Places/ file and set campaign.md's current_location "
+                   "with set_frontmatter (Memory protocol #1).")
+    elif not store.exists(loc):
+        out.append(f"current_location points to a missing file ({loc}) — fix the frontmatter "
+                   "or clear it.")
+    try:
+        places = [e for e in store.list_files("Places") if e["type"] == "file"]
+    except Exception:
+        places = []
+    if not places:
+        out.append("Places/ has no files yet — no location in the world is recorded.")
+    if not store.exists("Journal/threads.md"):
+        out.append("Journal/threads.md does not exist yet — create it the first time an "
+                   "unresolved question, promise or mystery appears (Memory protocol #4).")
+    return out
 
 
 @dataclass
@@ -241,6 +279,11 @@ class ContextBuilder:
         system_parts = [CORE_INSTRUCTIONS,
                         f"# Skill catalog\n\n{catalog}\n\n(Load a skill's full instructions with load_skill before relying on them.)",
                         "# Campaign state (assembled from the memory files — authoritative)\n\n" + "\n\n".join(state_parts)]
+
+        reminders = state_reminders(self.campaign, self.store)
+        if reminders:
+            system_parts.append("# State reminders (computed from the campaign — act on these this turn)\n\n"
+                                + "\n".join(f"- {r}" for r in reminders))
 
         # Retrieval based on the latest player message + location name.
         conv = self._conversation()

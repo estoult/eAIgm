@@ -130,3 +130,44 @@ def test_threads_included(campaign):
                           frontmatter={"id": "threads", "type": "journal"})
     messages, _ = build(campaign)
     assert "Who sealed the letter?" in messages[0]["content"]
+
+
+def test_memory_protocol_present(campaign):
+    messages, _ = build(campaign)
+    system = messages[0]["content"]
+    assert "Memory protocol" in system
+    for token in ("LOCATION", "PEOPLE", "THINGS", "SKILLS"):
+        assert token in system
+
+
+def test_state_reminders_on_fresh_campaign(campaign):
+    from app.context_builder import state_reminders
+    reminders = state_reminders(campaign, campaign.store)
+    assert any("current_location is NOT SET" in r for r in reminders)
+    assert any("Places/ has no files yet" in r for r in reminders)
+    assert any("Journal/threads.md does not exist yet" in r for r in reminders)
+
+    system = build(campaign)[0][0]["content"]
+    assert "State reminders" in system
+    assert "current_location is NOT SET" in system
+
+
+def test_state_reminders_clear_when_world_recorded(campaign):
+    from app.context_builder import state_reminders
+    campaign.store.create("Places/the-gilded-owl.md", "A tavern.\n",
+                          frontmatter={"id": "the-gilded-owl", "type": "place",
+                                       "name": "The Gilded Owl"})
+    campaign.store.create("Journal/threads.md", "Open questions.\n",
+                          frontmatter={"id": "threads", "type": "journal"})
+    campaign.set_current_location("Places/the-gilded-owl.md")
+
+    assert state_reminders(campaign, campaign.store) == []
+    system = build(campaign)[0][0]["content"]
+    assert "State reminders" not in system
+
+
+def test_state_reminder_missing_location_file(campaign):
+    from app.context_builder import state_reminders
+    campaign.set_current_location("Places/nowhere.md")
+    reminders = state_reminders(campaign, campaign.store)
+    assert any("missing file" in r for r in reminders)

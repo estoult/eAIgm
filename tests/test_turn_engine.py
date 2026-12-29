@@ -37,7 +37,8 @@ def test_split_messages_on_hr():
 # ---------------------------------------------------------------- happy paths
 
 async def test_simple_turn_persists_player_and_gm(campaign):
-    eng = engine(campaign, [ChatResult(content="The inn falls silent as you enter.")])
+    eng = engine(campaign, [ChatResult(content="The inn falls silent as you enter."),
+                            ChatResult(content="NONE")])  # 2nd = memory pass
     events = EventCollector()
     result = await eng.run("I push the door open and step inside.", emit=events)
     assert result["status"] == "complete"
@@ -56,7 +57,7 @@ async def test_simple_turn_persists_player_and_gm(campaign):
 
 async def test_multiple_messages_in_one_turn(campaign):
     content = "Dust motes drift in the light.\n\n---\n\n\"You're the new cartographer?\" the innkeeper asks."
-    eng = engine(campaign, [ChatResult(content=content)])
+    eng = engine(campaign, [ChatResult(content=content), ChatResult(content="NONE")])
     result = await eng.run("I look at the innkeeper.")
     assert result["messages_written"] == 2
     gm_msgs = [m for m in campaign.db.messages() if m["role"] == "gm"]
@@ -65,7 +66,8 @@ async def test_multiple_messages_in_one_turn(campaign):
 
 
 async def test_campaign_state_survives_restart(campaign, service):
-    eng = engine(campaign, [ChatResult(content="A long conversation unfolds about the weather.")])
+    eng = engine(campaign, [ChatResult(content="A long conversation unfolds about the weather."),
+                            ChatResult(content="NONE")])
     await eng.run("I ask about the weather.")
     slug = campaign.slug
     campaign.close()
@@ -73,7 +75,8 @@ async def test_campaign_state_survives_restart(campaign, service):
     reopened = service.open(slug)
     msgs = reopened.db.messages()
     assert [m["role"] for m in msgs] == ["player", "gm"]
-    eng2 = engine(reopened, [ChatResult(content="And so the road continues.")])
+    eng2 = engine(reopened, [ChatResult(content="And so the road continues."),
+                             ChatResult(content="NONE")])
     result = await eng2.run("I wish her well and leave.")
     assert result["status"] == "complete"
     assert len(reopened.db.messages()) == 4
@@ -202,12 +205,106 @@ async def test_tool_limit_forces_final(campaign):
     assert gm[-1]["content"] == "Enough tools for one lifetime."
 
 
+# ---------------------------------------------------------------- memory pass
+
+async def test_memory_pass_covers_drifted_turn(campaign):
+    """A completed turn with zero tool calls gets the housekeeping pass."""
+    tc = ToolCall(id="mp1", name="create_memory_file", arguments=json.dumps({
+        "path": "Places/the-drowned-anchor.md",
+        "content": "# The Drowned Anchor\n\nA tavern with a stubborn stove.\n",
+        "frontmatter": {"type": "place", "name": "The Drowned Anchor"}}))
+    provider = ScriptedProvider([
+        ChatResult(content="You enter the tavern and order wine."),  # main narration
+        ChatResult(content="", tool_calls=[tc]),                     # memory pass
+        ChatResult(content="NONE"),                                  # pass finished
+    ])
+    eng = engine(campaign, [], provider=provider)
+    events = EventCollector()
+    result = await eng.run("I enter the tavern.", emit=events)
+    assert result["status"] == "complete"
+    assert result["tool_calls"] == 1
+    assert campaign.store.exists("Places/the-drowned-anchor.md")
+    # the pass prose never reaches the transcript — only the narration does
+    gm_msgs = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert [m["content"] for m in gm_msgs] == ["You enter the tavern and order wine."]
+    # the pass prompt was actually sent as the last user message of the
+    # first housekeeping call (calls[1]; calls[0] is the main narration stream)
+    first_hk_call = provider.calls[1]["messages"]
+    assert first_hk_call[-1]["role"] == "user"
+    assert "end-of-turn memory check" in first_hk_call[-1]["content"]
+    # UI saw the housekeeping state and the tool event
+    assert any(e["data"].get("state") == "applying_changes"
+               for e in events.events if e["event"] == "status")
+    assert events.of("tool")[0]["name"] == "create_memory_file"
+
+
+async def test_memory_pass_skipped_when_tools_used(campaign):
+    tc = ToolCall(id="c1", name="read_memory_file",
+                  arguments=json.dumps({"path": "World/premise.md"}))
+    provider = ScriptedProvider([ChatResult(content="", tool_calls=[tc]),
+                                 ChatResult(content="Narration after the tool.")])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("What do we know?")
+    assert result["tool_calls"] == 1
+    assert len(provider.calls) == 2  # no extra housekeeping call
+
+
+async def test_memory_pass_none_is_cheap_and_invisible(campaign):
+    provider = ScriptedProvider([ChatResult(content="Quiet night."),
+                                 ChatResult(content="NONE")])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I sleep.")
+    assert result["status"] == "complete"
+    assert result["tool_calls"] == 0
+    assert [m["content"] for m in campaign.db.messages() if m["role"] == "gm"] == ["Quiet night."]
+
+
+async def test_memory_pass_failure_never_breaks_turn(campaign):
+    provider = ScriptedProvider([ChatResult(content="The road goes on."),
+                                 ProviderError("housekeeping exploded", transient=False)])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I walk.")
+    assert result["status"] == "complete"
+    assert [m["content"] for m in campaign.db.messages() if m["role"] == "gm"] == ["The road goes on."]
+
+
+async def test_memory_pass_respects_config_toggle(campaign):
+    tc = ToolCall(id="mp1", name="create_memory_file", arguments=json.dumps({
+        "path": "Places/x.md", "content": "x",
+        "frontmatter": {"type": "place", "name": "X"}}))
+    provider = ScriptedProvider([ChatResult(content="narration"),
+                                 ChatResult(content="", tool_calls=[tc])])
+    eng = engine(campaign, [], provider=provider,
+                 cfg=make_cfg(turn={"memory_pass": False}))
+    result = await eng.run("x")
+    assert len(provider.calls) == 1  # no housekeeping call at all
+    assert not campaign.store.exists("Places/x.md")
+
+
+async def test_memory_pass_tools_are_audited(campaign):
+    tc = ToolCall(id="mp1", name="create_memory_file", arguments=json.dumps({
+        "path": "Journal/threads.md", "content": "- The unexplained tally.\n",
+        "frontmatter": {"id": "threads", "type": "journal"}}))
+    provider = ScriptedProvider([
+        ChatResult(content="You notice the ledger."),
+        ChatResult(content="", tool_calls=[tc]),
+        ChatResult(content="NONE"),
+    ])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I inspect the ledger.")
+    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
+    assert len(rows) == 1
+    assert rows[0]["name"] == "create_memory_file" and rows[0]["ok"] == 1
+    assert campaign.store.exists("Journal/threads.md")
+
+
 # ---------------------------------------------------------------- failures & recovery
 
 async def test_transient_error_retries(campaign):
     provider = ScriptedProvider([
         ProviderError("connection dropped", transient=True),
         ChatResult(content="Recovered mid-turn."),
+        ChatResult(content="NONE"),
     ])
     eng = engine(campaign, [], provider=provider,
                  cfg=make_cfg(turn={"retry_delay": 0.0}))
@@ -268,6 +365,7 @@ async def test_tools_disabled_provider_still_narrates(campaign):
 async def test_summarization_runs_after_turn(campaign):
     provider = ScriptedProvider([
         ChatResult(content="The session winds down."),
+        ChatResult(content="NONE"),                              # memory pass
         ChatResult(content="A summary of everything so far."),  # for the summarizer
     ])
     eng = engine(campaign, [], provider=provider,
