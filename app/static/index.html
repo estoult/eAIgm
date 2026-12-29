@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>An Evolving AI Game Master</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🕯️</text></svg>">
+</head>
+<body>
+  <div id="app">
+
+    <header id="topbar">
+      <div class="brand" title="An Evolving AI Game Master">
+        <span class="brand-mark">🕯️</span><span class="brand-name">Evolving AI Game Master</span>
+      </div>
+      <div class="campaign-picker">
+        <select id="campaignSelect" title="Active campaign"></select>
+        <button id="btnNewCampaign" class="icon-btn" title="New campaign">＋</button>
+        <button id="btnImportCampaign" class="icon-btn" title="Import campaign (.zip)">⇪</button>
+        <button id="btnExportCampaign" class="icon-btn" title="Export current campaign (.zip)">⇩</button>
+        <button id="btnDeleteCampaign" class="icon-btn danger" title="Delete current campaign">🗑</button>
+      </div>
+      <div class="topbar-right">
+        <span id="connDot" class="conn-dot unknown" title="LLM connection: unknown"></span>
+        <button id="btnSettings" class="ghost-btn">Settings</button>
+      </div>
+    </header>
+
+    <div id="lockBanner" class="lock-banner hidden">
+      🔒 Memory editing is locked while the GM is active — you can read and inspect everything.
+    </div>
+
+    <main id="layout">
+      <!-- ============================ LEFT: game state ============================ -->
+      <aside id="leftPanel" class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Game State</span>
+          <button class="collapse-btn" data-panel="left" title="Collapse">⟨</button>
+        </div>
+        <div class="panel-body scroll" id="leftBody">
+          <section class="side-section" id="locationSection">
+            <h3 class="side-heading">Current Location</h3>
+            <div id="locationContent" class="side-content"><p class="empty">No location established yet.</p></div>
+          </section>
+          <section class="side-section" id="questsSection">
+            <h3 class="side-heading">Active Quests</h3>
+            <div id="questsContent" class="side-content"><p class="empty">No active quests.</p></div>
+          </section>
+          <section class="side-section" id="characterSection">
+            <h3 class="side-heading">Player Character</h3>
+            <div id="characterContent" class="side-content"><p class="empty">No character file found.</p></div>
+          </section>
+        </div>
+      </aside>
+
+      <button id="leftTab" class="edge-tab left hidden" title="Show game state">⟩</button>
+
+      <!-- =========================== CENTER: narrative =========================== -->
+      <section id="centerPanel">
+        <div id="transcript" class="scroll"></div>
+
+        <div id="turnStatus" class="turn-status hidden"></div>
+
+        <div id="composer">
+          <textarea id="playerInput" rows="3"
+            placeholder="What do you do? (Enter to send · Shift+Enter for a new line)"
+            spellcheck="false"></textarea>
+          <div class="composer-actions">
+            <span id="composerHint" class="composer-hint"></span>
+            <button id="btnCancel" class="ghost-btn hidden">Cancel turn</button>
+            <button id="btnSend" class="primary-btn">Send</button>
+          </div>
+        </div>
+      </section>
+
+      <button id="rightTab" class="edge-tab right hidden" title="Show campaign memory">⟨</button>
+
+      <!-- ========================== RIGHT: memory system ========================= -->
+      <aside id="rightPanel" class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Campaign Memory</span>
+          <button class="collapse-btn" data-panel="right" title="Collapse">⟩</button>
+        </div>
+        <div class="panel-body scroll" id="rightBody">
+
+          <div id="explorerToolbar">
+            <input id="searchInput" type="search" placeholder="Search memory files…" autocomplete="off">
+            <button id="btnNewFile" class="icon-btn" title="New file">＋</button>
+            <button id="btnRefreshTree" class="icon-btn" title="Refresh">↻</button>
+          </div>
+
+          <div id="searchResults" class="hidden"></div>
+          <div id="fileTree" class="tree"></div>
+
+          <div id="gmChanges" class="hidden">
+            <h3 class="side-heading">GM changes this turn</h3>
+            <div id="gmChangesList"></div>
+          </div>
+
+          <div id="fileDetail" class="hidden">
+            <div id="fileHeader">
+              <div class="file-title-row">
+                <span id="fileName" class="file-name"></span>
+                <span id="fileAuthor" class="file-author" title="Who edited this file last"></span>
+              </div>
+              <div id="fileMeta" class="file-meta"></div>
+            </div>
+            <div id="editorToolbar">
+              <button id="btnSaveFile" class="primary-btn small">Save</button>
+              <button id="btnPreview" class="ghost-btn small">Preview</button>
+              <button id="btnHistory" class="ghost-btn small">History</button>
+              <span class="spacer"></span>
+              <button id="btnMoveFile" class="icon-btn small" title="Rename / move">✎</button>
+              <button id="btnArchiveFile" class="icon-btn small" title="Archive (soft delete)">🗄</button>
+              <button id="btnDeleteFile" class="icon-btn small danger" title="Delete (hard)">🗑</button>
+            </div>
+            <div id="saveState" class="save-state"></div>
+            <textarea id="fileEditor" class="mono" spellcheck="false"></textarea>
+            <div id="filePreview" class="preview hidden"></div>
+            <div id="fileVersions" class="versions hidden"></div>
+          </div>
+
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- ================================ overlays ================================ -->
+  <div id="overlayHost" class="overlay-host hidden"></div>
+  <div id="toastHost" class="toast-host"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

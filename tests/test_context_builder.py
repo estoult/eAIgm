@@ -1,0 +1,132 @@
+"""Context assembly tests: deterministic state, retrieval, budget enforcement."""
+from __future__ import annotations
+
+import json
+
+from app.context_builder import ContextBuilder, estimate_tokens
+from app.settings import DEFAULTS
+
+
+def make_cfg(**overrides) -> dict:
+    cfg = json.loads(json.dumps(DEFAULTS))
+    for section, values in overrides.items():
+        cfg[section].update(values)
+    return cfg
+
+
+def build(campaign, **overrides):
+    return ContextBuilder(campaign, make_cfg(**overrides)).build()
+
+
+def test_estimate_tokens_scales():
+    assert estimate_tokens("a" * 400) == 100
+    assert estimate_tokens("") >= 1
+
+
+def test_build_includes_deterministic_state(campaign):
+    messages, report = build(campaign)
+    assert messages[0]["role"] == "system"
+    system = messages[0]["content"]
+    assert "Campaign premise" in system
+    assert "melancholic fantasy" in system
+    assert "Your player character" in system
+    assert "Aria" in system
+    assert "Active quests" in system
+    assert "Skill catalog" in system
+    assert "slow-narrative-pacing" in system
+    assert "Never play the player" in system or "NEVER play the player" in system
+    assert report.budget > 0
+
+
+def test_conversation_mapping_and_system_exclusion(campaign):
+    db = campaign.db
+    db.add_message("player", "narrative", "I look around.")
+    db.add_message("gm", "narrative", "The room is quiet.")
+    db.add_message("system", "error", "internal note")
+    messages, _ = build(campaign)
+    conv = messages[1:]
+    assert [m["role"] for m in conv] == ["user", "assistant"]
+    assert all(m["content"] != "internal note" for m in conv)
+    assert conv[-1]["role"] == "assistant"
+
+
+def test_quest_status_filtering(campaign):
+    campaign.store.create("Quests/active-q.md", "# Active Quest\n",
+                          frontmatter={"id": "qa", "type": "quest", "name": "Active Quest",
+                                       "status": "active"})
+    campaign.store.create("Quests/done-q.md", "# Done Quest\n",
+                          frontmatter={"id": "qd", "type": "quest", "name": "Done Quest",
+                                       "status": "completed"})
+    messages, report = build(campaign)
+    system = messages[0]["content"]
+    assert "Active Quest" in system
+    assert "Done Quest" not in system
+
+
+def test_inventory_owner_filtering(campaign):
+    campaign.store.create("Items/sword.md", "# Rusty Sword\n",
+                          frontmatter={"id": "sword", "type": "item", "name": "Rusty Sword",
+                                       "quantity": 1, "owner": "player"})
+    campaign.store.create("Items/anchor.md", "# Ship Anchor\n",
+                          frontmatter={"id": "anchor", "type": "item", "name": "Ship Anchor",
+                                       "quantity": 1, "owner": "npc-blacksmith"})
+    messages, _ = build(campaign)
+    system = messages[0]["content"]
+    assert "Rusty Sword" in system
+    assert "Ship Anchor" not in system
+
+
+def test_current_location_included(campaign):
+    campaign.store.create("Places/inn.md", "# Inn\n\nA roadside inn.\n",
+                          frontmatter={"id": "inn", "type": "place", "name": "The Crooked Antler"})
+    campaign.set_current_location("Places/inn.md")
+    messages, report = build(campaign)
+    system = messages[0]["content"]
+    assert "Current location: The Crooked Antler (Places/inn.md)" in system
+    assert "A roadside inn." in system
+    assert "Places/inn.md" in report.included_files
+
+
+def test_retrieval_pulls_relevant_file(campaign):
+    campaign.store.create("Places/lighthouse.md",
+                          "# The Lighthouse\n\nA broken lighthouse on the headland. Its lamp never shines.\n",
+                          frontmatter={"id": "lighthouse", "type": "place", "name": "Lighthouse"})
+    campaign.db.add_message("player", "narrative", "I climb the lighthouse stairs carefully.")
+    messages, report = build(campaign)
+    assert "Places/lighthouse.md" in report.retrieved_files
+    assert "Relevant memories" in messages[0]["content"]
+
+
+def test_budget_trims_oldest_conversation_but_keeps_system(campaign):
+    for i in range(30):
+        campaign.db.add_message("player" if i % 2 == 0 else "gm", "narrative",
+                                f"Message number {i} " + "filler words " * 10)
+    messages, report = build(campaign,
+                             llm={"context_budget": 400},
+                             context={"recent_messages_min": 4, "response_reserve": 50})
+    conv = messages[1:]
+    assert len(conv) == 4  # trimmed down to the minimum
+    assert report.trimmed_messages == 26
+    assert report.estimated_tokens > 0
+    # system instructions are never trimmed
+    assert "NEVER play the player" in messages[0]["content"]
+    # the most recent messages survive
+    assert conv[-1]["content"].endswith("filler words " * 10)
+    assert "Message number 29" in conv[-1]["content"]
+
+
+def test_session_summaries_included(campaign):
+    campaign.store.create("Memories/sessions/session-001.md",
+                          "## Session 1\n\nThey met in the inn.\n",
+                          frontmatter={"id": "session-001", "type": "session-summary"})
+    messages, _ = build(campaign)
+    system = messages[0]["content"]
+    assert "Previous sessions" in system
+    assert "They met in the inn." in system
+
+
+def test_threads_included(campaign):
+    campaign.store.create("Journal/threads.md", "# Threads\n\n- Who sealed the letter?\n",
+                          frontmatter={"id": "threads", "type": "journal"})
+    messages, _ = build(campaign)
+    assert "Who sealed the letter?" in messages[0]["content"]

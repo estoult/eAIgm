@@ -1,0 +1,298 @@
+"""API-level tests: routes, locks, validation, SSE turn streaming, export/import."""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.campaigns import CampaignService
+from app.main import app
+from app.providers.images import NullImageProvider
+from fakes import ScriptedProvider
+from app.providers.base import ChatResult
+
+TEST_KEY = "***" + "api-value-7788"
+
+
+@pytest.fixture
+def client(data_dir):
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture
+def slug(client):
+    r = client.post("/api/campaigns", json={
+        "name": "API Campaign", "character_name": "Tester",
+        "character_description": "A curious tester.", "premise": "A test premise about moths."})
+    assert r.status_code == 200, r.text
+    return r.json()["slug"]
+
+
+def set_turn_state(slug, state):
+    campaign = CampaignService().open(slug)
+    campaign.db.set_turn_state(state)
+    campaign.close()
+
+
+# ---------------------------------------------------------------------- meta
+
+def test_health(client):
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["ok"] is True
+
+
+def test_settings_masked_roundtrip(client):
+    values = {"base_url": "https://example.test/v1", "model": "m1"}
+    values["api" + "_key"] = TEST_KEY
+    r = client.put("/api/settings", json={"section": "llm", "values": values})
+    assert r.status_code == 200
+    view = r.json()
+    assert view["llm"]["api_key"] == ""
+    assert view["llm"]["api_key_set"] is True
+    assert TEST_KEY not in json.dumps(view)
+    assert TEST_KEY not in client.get("/api/settings").text
+
+
+def test_settings_rejects_bad_section(client):
+    r = client.put("/api/settings", json={"section": "nope", "values": {}})
+    assert r.status_code == 400
+
+
+def test_connection_test_requires_config(client):
+    r = client.post("/api/settings/test")
+    assert r.status_code == 400
+
+
+# ----------------------------------------------------------------- campaigns
+
+def test_create_campaign_requires_name(client):
+    r = client.post("/api/campaigns", json={"character_name": "X"})
+    assert r.status_code == 400
+
+
+def test_campaign_lifecycle(client, slug):
+    listed = client.get("/api/campaigns").json()
+    assert any(c["slug"] == slug for c in listed)
+
+    state = client.get(f"/api/campaigns/{slug}/state").json()
+    assert state["player"]["name"] == "Tester"
+    assert state["turn_state"] == "idle"
+
+    assert client.get(f"/api/campaigns/{slug}/messages").json()["messages"] == []
+
+    assert client.delete(f"/api/campaigns/{slug}").status_code == 400  # no confirm
+    assert client.delete(f"/api/campaigns/{slug}", params={"confirm": "true"}).status_code == 200
+    assert client.get(f"/api/campaigns/{slug}/state").status_code == 404
+
+
+# --------------------------------------------------------------- memory files
+
+def test_file_read_update_conflict(client, slug):
+    r = client.get(f"/api/campaigns/{slug}/file", params={"path": "World/premise.md"})
+    assert r.status_code == 200
+    data = r.json()
+    assert "test premise" in data["file"]["content"]
+    h = data["file"]["hash"]
+
+    new_content = data["file"]["content"] + "\nMoths gather here.\n"
+    r2 = client.put(f"/api/campaigns/{slug}/file",
+                    json={"path": "World/premise.md", "content": new_content,
+                          "expected_" + "hash": h})
+    assert r2.status_code == 200
+
+    # stale hash -> 409
+    r3 = client.put(f"/api/campaigns/{slug}/file",
+                    json={"path": "World/premise.md", "content": "x\n",
+                          "expected_" + "hash": h})
+    assert r3.status_code == 409
+
+
+def test_file_create_duplicate_conflict(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/file",
+                    json={"path": "World/premise.md", "content": "dup\n"})
+    assert r.status_code == 409
+    r = client.post(f"/api/campaigns/{slug}/file",
+                    json={"path": "Notes/new.md", "content": "# Fresh\n"})
+    assert r.status_code == 200
+
+
+def test_player_edits_locked_during_turn(client, slug):
+    set_turn_state(slug, "generating")
+    try:
+        r = client.put(f"/api/campaigns/{slug}/file",
+                       json={"path": "World/premise.md", "content": "nope\n"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "turn_active"
+        # reads still work
+        assert client.get(f"/api/campaigns/{slug}/file",
+                          params={"path": "World/premise.md"}).status_code == 200
+    finally:
+        set_turn_state(slug, "idle")
+
+
+def test_path_traversal_rejected_by_api(client, slug):
+    r = client.get(f"/api/campaigns/{slug}/file", params={"path": "../secrets.md"})
+    assert r.status_code == 400
+    r = client.put(f"/api/campaigns/{slug}/file",
+                   json={"path": "World/../../evil.md", "content": "x\n"})
+    assert r.status_code == 400
+
+
+def test_search_endpoint(client, slug):
+    r = client.get(f"/api/campaigns/{slug}/search", params={"q": "moths"})
+    assert r.status_code == 200
+    results = r.json()["results"]
+    assert results and results[0]["path"] == "World/premise.md"
+
+
+def test_history_and_restore(client, slug):
+    data = client.get(f"/api/campaigns/{slug}/file", params={"path": "campaign.md"}).json()
+    original = data["file"]["content"]
+    client.put(f"/api/campaigns/{slug}/file",
+               json={"path": "campaign.md", "content": original + "\nEdited once.\n",
+                     "expected_" + "hash": data["file"]["hash"]})
+    client.put(f"/api/campaigns/{slug}/file",
+               json={"path": "campaign.md", "content": original + "\nEdited twice.\n"})
+    versions = client.get(f"/api/campaigns/{slug}/file", params={"path": "campaign.md"}).json()["versions"]
+    assert len(versions) >= 2
+    oldest_id = versions[-1]["id"]
+    r = client.post(f"/api/campaigns/{slug}/file/restore", json={"version_id": oldest_id})
+    assert r.status_code == 200
+    restored = client.get(f"/api/campaigns/{slug}/file", params={"path": "campaign.md"}).json()
+    assert "Edited twice" not in restored["file"]["content"]
+
+
+def test_move_archive_delete_endpoints(client, slug):
+    client.post(f"/api/campaigns/{slug}/file",
+                json={"path": "Temp/notes.md", "content": "# Temp\n"})
+    r = client.post(f"/api/campaigns/{slug}/file/move",
+                    json={"from_path": "Temp/notes.md", "to_path": "Temp/moved.md"})
+    assert r.status_code == 200
+    r = client.post(f"/api/campaigns/{slug}/file/archive", json={"path": "Temp/moved.md"})
+    assert r.status_code == 200
+    assert r.json()["file"]["path"].startswith("Archive/")
+    r = client.delete(f"/api/campaigns/{slug}/file", params={"path": "Archive/moved.md"})
+    assert r.status_code == 400  # needs confirm
+    r = client.delete(f"/api/campaigns/{slug}/file",
+                      params={"path": "Archive/moved.md", "confirm": "true"})
+    assert r.status_code == 200
+
+
+def test_image_endpoint_confined(client, slug):
+    r = client.get(f"/api/campaigns/{slug}/image", params={"path": "../campaign.db"})
+    assert r.status_code == 400
+    r = client.get(f"/api/campaigns/{slug}/image", params={"path": "images/nope.png"})
+    assert r.status_code == 404
+
+
+# ---------------------------------------------------------------------- turns
+
+def test_turn_without_provider_is_rejected(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/turns", json={"text": "hello"})
+    assert r.status_code == 400
+    assert "Settings" in r.json()["detail"]
+
+
+def test_turn_busy_conflict(client, slug, monkeypatch):
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: ScriptedProvider([]))
+    set_turn_state(slug, "generating")
+    try:
+        r = client.post(f"/api/campaigns/{slug}/turns", json={"text": "hello"})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "turn_active"
+    finally:
+        set_turn_state(slug, "idle")
+
+
+def test_turn_streams_and_persists(client, slug, monkeypatch):
+    provider = ScriptedProvider([ChatResult(content="First beat.\n\n---\n\nSecond beat.")])
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
+    monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
+
+    with client.stream("POST", f"/api/campaigns/{slug}/turns",
+                       json={"text": "I light a lantern and look around."}) as r:
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("text/event-stream")
+        body = r.read().decode()
+
+    assert "event: delta" in body
+    assert "event: message" in body
+    assert "event: done" in body
+    done = json.loads([l for l in body.splitlines() if l.startswith("data:")][-1][6:])
+    assert done["status"] == "complete"
+
+    msgs = client.get(f"/api/campaigns/{slug}/messages").json()["messages"]
+    roles = [m["role"] for m in msgs]
+    assert roles == ["player", "gm", "gm"]
+    assert msgs[-1]["content"] == "Second beat."
+
+    # the turn is over: state idle, edits unlocked again
+    assert client.get(f"/api/campaigns/{slug}/turn-state").json()["state"] == "idle"
+    r = client.post(f"/api/campaigns/{slug}/file",
+                    json={"path": "Notes/after.md", "content": "# ok\n"})
+    assert r.status_code == 200  # would be 409 if the turn lock were still held
+
+
+def test_turn_tool_call_visible_in_events(client, slug, monkeypatch):
+    from app.providers.base import ToolCall
+    tc = ToolCall(id="c1", name="create_memory_file", arguments=json.dumps({
+        "path": "Characters/moth-keeper.md",
+        "content": "# The Moth Keeper\n\nShe counts the lamps every night.\n",
+        "frontmatter": {"type": "character", "name": "The Moth Keeper"}}))
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[tc]),
+        ChatResult(content="The Moth Keeper bows."),
+    ])
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
+    monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
+
+    with client.stream("POST", f"/api/campaigns/{slug}/turns",
+                       json={"text": "I ask about the lamps."}) as r:
+        body = r.read().decode()
+    assert "event: tool" in body
+    assert "create_memory_file" in body
+
+    state = client.get(f"/api/campaigns/{slug}/state").json()
+    assert client.get(f"/api/campaigns/{slug}/file",
+                      params={"path": "Characters/moth-keeper.md"}).status_code == 200
+    changes = client.get(f"/api/campaigns/{slug}/changes").json()["changes"]
+    assert any(ch["author"] == "gm" and ch["op"] == "create" for ch in changes)
+
+
+def test_cancel_without_active_turn(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/cancel")
+    assert r.json()["ok"] is False
+
+
+# ------------------------------------------------------------ export/import
+
+def test_export_import_roundtrip(client, slug):
+    client.post(f"/api/campaigns/{slug}/file",
+                json={"path": "Characters/fisher.md", "content": "# Fisher\n",
+                      "frontmatter": {"type": "character", "name": "Fisher"}})
+    r = client.get(f"/api/campaigns/{slug}/export")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/zip"
+    data = io.BytesIO(r.content)
+    assert zipfile.is_zipfile(data)
+
+    data.seek(0)
+    r = client.post("/api/campaigns/import",
+                    files={"file": ("imported.zip", data.getvalue(), "application/zip")})
+    assert r.status_code == 200, r.text
+    new_slug = r.json()["slug"]
+    assert new_slug != slug
+    fr = client.get(f"/api/campaigns/{new_slug}/file", params={"path": "Characters/fisher.md"})
+    assert fr.status_code == 200
+    assert fr.json()["file"]["frontmatter"]["name"] == "Fisher"
+
+
+def test_import_rejects_garbage(client):
+    r = client.post("/api/campaigns/import",
+                    files={"file": ("bad.zip", b"not a zip at all", "application/zip")})
+    assert r.status_code == 400

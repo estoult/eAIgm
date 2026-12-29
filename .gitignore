@@ -1,0 +1,25 @@
+# ---- runtime state: contains the API key and campaign data — NEVER commit ----
+data/
+
+# ---- python ----
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ---- databases (live under data/ normally; belt and braces) ----
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# ---- OS / editors ----
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
+*.log

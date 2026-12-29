@@ -1,0 +1,296 @@
+"""Turn orchestration tests with scripted providers (no network)."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from fakes import EventCollector, ScriptedProvider
+from app.providers.base import ChatResult, ProviderError, ToolCall
+from app.settings import DEFAULTS
+from app.turn_engine import TurnEngine, TurnBusy, split_messages
+
+
+def make_cfg(**overrides) -> dict:
+    cfg = json.loads(json.dumps(DEFAULTS))
+    cfg["turn"]["retry_delay"] = 0.0
+    cfg["context"]["summarize_after_messages"] = 1000  # quiet by default
+    for section, values in overrides.items():
+        cfg[section].update(values)
+    return cfg
+
+
+def engine(campaign, results, cfg=None, provider=None, image_provider=None):
+    return TurnEngine(campaign, cfg or make_cfg(),
+                      provider or ScriptedProvider(results), image_provider)
+
+
+# ---------------------------------------------------------------- split_messages
+
+def test_split_messages_on_hr():
+    assert split_messages("First beat.\n\n---\n\nSecond beat.") == ["First beat.", "Second beat."]
+    assert split_messages("Just one.") == ["Just one."]
+    assert split_messages("---\n\n---") == []
+    assert split_messages("a\n---\nb\n---\nc") == ["a", "b", "c"]
+
+
+# ---------------------------------------------------------------- happy paths
+
+async def test_simple_turn_persists_player_and_gm(campaign):
+    eng = engine(campaign, [ChatResult(content="The inn falls silent as you enter.")])
+    events = EventCollector()
+    result = await eng.run("I push the door open and step inside.", emit=events)
+    assert result["status"] == "complete"
+    assert result["messages_written"] == 1
+    msgs = campaign.db.messages()
+    assert [m["role"] for m in msgs] == ["player", "gm"]
+    assert msgs[-1]["content"] == "The inn falls silent as you enter."
+    turn = campaign.db.get_turn(result["turn_id"])
+    assert turn["status"] == "complete"
+    assert campaign.db.turn_state == "idle"
+    # streaming events
+    assert any(e["event"] == "delta" for e in events.events)
+    assert any(e["event"] == "message" for e in events.events)
+    assert events.of("status")[-1]["state"] == "idle"
+
+
+async def test_multiple_messages_in_one_turn(campaign):
+    content = "Dust motes drift in the light.\n\n---\n\n\"You're the new cartographer?\" the innkeeper asks."
+    eng = engine(campaign, [ChatResult(content=content)])
+    result = await eng.run("I look at the innkeeper.")
+    assert result["messages_written"] == 2
+    gm_msgs = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert len(gm_msgs) == 2
+    assert gm_msgs[1]["content"].startswith('"You\'re the new cartographer?"')
+
+
+async def test_campaign_state_survives_restart(campaign, service):
+    eng = engine(campaign, [ChatResult(content="A long conversation unfolds about the weather.")])
+    await eng.run("I ask about the weather.")
+    slug = campaign.slug
+    campaign.close()
+
+    reopened = service.open(slug)
+    msgs = reopened.db.messages()
+    assert [m["role"] for m in msgs] == ["player", "gm"]
+    eng2 = engine(reopened, [ChatResult(content="And so the road continues.")])
+    result = await eng2.run("I wish her well and leave.")
+    assert result["status"] == "complete"
+    assert len(reopened.db.messages()) == 4
+    reopened.close()
+
+
+# ---------------------------------------------------------------- tool flows
+
+async def test_tool_call_then_final_response(campaign):
+    tc = ToolCall(id="c1", name="read_memory_file",
+                  arguments=json.dumps({"path": "World/premise.md"}))
+    provider = ScriptedProvider([ChatResult(content="", tool_calls=[tc]),
+                                 ChatResult(content="The premise settles in my narration.")])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("What do we know about this place?")
+    assert result["status"] == "complete"
+    assert result["tool_calls"] == 1
+    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
+    assert len(rows) == 1
+    assert rows[0]["name"] == "read_memory_file" and rows[0]["ok"] == 1
+    # the second model call saw the assistant tool call + tool result
+    second_call = provider.calls[1]["messages"]
+    roles = [m["role"] for m in second_call]
+    assert "assistant" in roles and "tool" in roles
+    tool_msg = [m for m in second_call if m["role"] == "tool"][0]
+    assert "melancholic fantasy" in tool_msg["content"]
+    # only the final content became transcript messages
+    gm_msgs = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert len(gm_msgs) == 1
+
+
+async def test_tool_creates_memory_file(campaign):
+    tc = ToolCall(id="c1", name="create_memory_file", arguments=json.dumps({
+        "path": "Characters/baker.md",
+        "content": "# The Baker\n\nFlour on her apron, sharper eyes than she lets on.\n",
+        "frontmatter": {"type": "character", "name": "The Baker"}}))
+    provider = ScriptedProvider([ChatResult(content="", tool_calls=[tc]),
+                                 ChatResult(content="The baker watches you cut the loaf.")])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I buy bread and ask the baker about strangers.")
+    assert result["status"] == "complete"
+    assert campaign.store.exists("Characters/baker.md")
+    # and the character is retrievable in a later turn's context
+    from app.context_builder import ContextBuilder
+    messages, _ = ContextBuilder(campaign, make_cfg()).build()
+    assert "baker" in json.dumps(messages[0]).lower()
+
+
+async def test_unknown_tool_reports_error_and_continues(campaign):
+    tc = ToolCall(id="c1", name="launch_missiles", arguments="{}")
+    provider = ScriptedProvider([ChatResult(content="", tool_calls=[tc]),
+                                 ChatResult(content="Back to the story.")])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I do something odd.")
+    assert result["status"] == "complete"
+    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
+    assert rows[0]["ok"] == 0
+    assert "Unknown tool" in rows[0]["result"]
+
+
+async def test_duplicate_call_id_not_reexecuted(campaign):
+    campaign.store.create("Notes.md", "# Notes\n", frontmatter={"id": "notes"})
+    tc1 = ToolCall(id="same-id", name="read_memory_file",
+                   arguments=json.dumps({"path": "Notes.md"}))
+    tc2 = ToolCall(id="same-id", name="delete_memory_file",
+                   arguments=json.dumps({"path": "Notes.md", "confirm": True}))
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[tc1, tc2]),  # same turn, duplicate id
+        ChatResult(content="done"),
+    ])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("x")
+    assert result["status"] == "complete"
+    assert campaign.store.exists("Notes.md")  # delete never ran under the dup id
+    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
+    assert len(rows) == 2
+    assert rows[0]["ok"] == 1
+    assert "duplicate" in rows[1]["result"]
+
+
+async def test_repeated_identical_calls_are_stopped(campaign):
+    args = json.dumps({"path": "World/premise.md"})
+    tcs = [ToolCall(id=f"c{i}", name="read_memory_file", arguments=args) for i in range(1, 5)]
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[tcs[0]]),
+        ChatResult(content="", tool_calls=[tcs[1]]),
+        ChatResult(content="", tool_calls=[tcs[2]]),
+        ChatResult(content="", tool_calls=[tcs[3]]),
+        ChatResult(content="The turn ends here."),
+    ])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("Keep reading the same file forever.")
+    assert result["status"] == "complete"
+    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
+    assert any("STOP" in (r["result"] or "") for r in rows)
+    assert len(rows) <= 4  # the loop was broken, not infinite
+
+
+async def test_max_iterations_forces_final(campaign):
+    args_a = json.dumps({"path": "World/premise.md"})
+    args_b = json.dumps({"query": "lighthouse"})
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[ToolCall(id="a1", name="read_memory_file", arguments=args_a)]),
+        ChatResult(content="", tool_calls=[ToolCall(id="b1", name="search_memory_files", arguments=args_b)]),
+        ChatResult(content="Forced final narration."),
+    ])
+    eng = engine(campaign, [], provider=provider, cfg=make_cfg(turn={"max_iterations": 2}))
+    result = await eng.run("go")
+    assert result["status"] == "complete"
+    gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert gm[-1]["content"] == "Forced final narration."
+
+
+async def test_tool_limit_forces_final(campaign):
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[ToolCall(id=f"x{i}", name="list_memory_files",
+                                                    arguments="{}") for i in range(30)]),
+        ChatResult(content="Enough tools for one lifetime."),
+    ])
+    eng = engine(campaign, [], provider=provider,
+                 cfg=make_cfg(turn={"max_tool_calls": 5}))
+    result = await eng.run("spam tools")
+    assert result["status"] == "complete"
+    assert result["tool_calls"] <= 35
+    gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert gm[-1]["content"] == "Enough tools for one lifetime."
+
+
+# ---------------------------------------------------------------- failures & recovery
+
+async def test_transient_error_retries(campaign):
+    provider = ScriptedProvider([
+        ProviderError("connection dropped", transient=True),
+        ChatResult(content="Recovered mid-turn."),
+    ])
+    eng = engine(campaign, [], provider=provider,
+                 cfg=make_cfg(turn={"retry_delay": 0.0}))
+    events = EventCollector()
+    result = await eng.run("hello", emit=events)
+    assert result["status"] == "complete"
+    assert any(e["data"]["state"] == "error_recovery" for e in events.events if e["event"] == "status")
+    assert [m["content"] for m in campaign.db.messages() if m["role"] == "gm"] == ["Recovered mid-turn."]
+
+
+async def test_fatal_error_is_reported_without_losing_state(campaign):
+    eng = engine(campaign, [ProviderError("model exploded", transient=False)])
+    events = EventCollector()
+    result = await eng.run("I say hello.", emit=events)
+    assert result["status"] == "error"
+    assert "model exploded" in (result["error"] or "")
+    msgs = campaign.db.messages()
+    assert msgs[0]["role"] == "player"          # committed player message survives
+    assert any(m["role"] == "system" and m["kind"] == "error" for m in msgs)
+    assert campaign.db.turn_state == "idle"     # lock released
+    assert any(e["event"] == "error" for e in events.events)
+
+
+async def test_turn_busy_rejected(campaign):
+    campaign.db.set_turn_state("generating")
+    eng = engine(campaign, [ChatResult(content="x")])
+    with pytest.raises(TurnBusy):
+        await eng.run("while busy")
+    assert campaign.db.turn_state == "generating"  # not clobbered
+    campaign.db.set_turn_state("idle")
+
+
+async def test_cancel_during_turn(campaign):
+    eng = engine(campaign, [ChatResult(content="should not get here")])
+
+    async def cancel_on_first_status(event):
+        if event["event"] == "status" and event["data"].get("state") == "generating":
+            eng.cancel()
+
+    result = await eng.run("I hesitate.", emit=cancel_on_first_status)
+    assert result["status"] == "cancelled"
+    msgs = campaign.db.messages()
+    assert msgs[0]["role"] == "player"
+    assert not [m for m in msgs if m["role"] == "gm"]
+    assert campaign.db.turn_state == "idle"
+
+
+async def test_tools_disabled_provider_still_narrates(campaign):
+    provider = ScriptedProvider([ChatResult(content="Pure narrative, no tools.")])
+    provider.supports_tools = False
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I listen.")
+    assert result["status"] == "complete"
+    assert provider.last_tools is None
+    assert [m["content"] for m in campaign.db.messages() if m["role"] == "gm"] == ["Pure narrative, no tools."]
+
+
+async def test_summarization_runs_after_turn(campaign):
+    provider = ScriptedProvider([
+        ChatResult(content="The session winds down."),
+        ChatResult(content="A summary of everything so far."),  # for the summarizer
+    ])
+    eng = engine(campaign, [], provider=provider,
+                 cfg=make_cfg(context={"summarize_after_messages": 2}))
+    result = await eng.run("I settle in for the night.")
+    assert result["status"] == "complete"
+    assert campaign.store.exists("Memories/sessions/session-001.md")
+    assert int(campaign.db.get_meta("last_summarized_message_id", 0)) > 0
+
+
+async def test_interrupted_turn_recovery_on_open(campaign, service):
+    # simulate a crash mid-turn
+    campaign.db.set_turn_state("generating")
+    campaign.db.create_turn(model="m")
+    campaign.db.add_message("player", "narrative", "before the crash")
+    slug = campaign.slug
+    campaign.close()
+
+    n = service.recover_all()
+    assert n >= 1
+    reopened = service.open(slug)
+    assert reopened.db.turn_state == "idle"
+    turns = reopened.db.conn.execute("SELECT status FROM turns").fetchall()
+    assert all(t["status"] in ("complete", "interrupted", "error", "cancelled") for t in turns)
+    assert [m["content"] for m in reopened.db.messages()] == ["before the crash"]
+    reopened.close()

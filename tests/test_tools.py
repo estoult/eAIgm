@@ -1,0 +1,303 @@
+"""Tests for the GM tool registry: validation, confinement, skills, images."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.providers.base import ImageProvider
+from app.providers.images import NullImageProvider
+from app.tools import TOOL_NAMES, TOOLS, ToolExecutor
+
+
+class FakeImageProvider(ImageProvider):
+    available = True
+    name = "fake-images"
+    model = "fake-img-1"
+
+    def __init__(self):
+        self.calls = []
+
+    async def generate(self, prompt, size="1024x1024"):
+        self.calls.append((prompt, size))
+        return b"\x89PNG-fake-image-bytes"
+
+
+@pytest.fixture
+def executor(campaign):
+    return ToolExecutor(campaign, NullImageProvider())
+
+
+async def call(executor, tool_name, **args):
+    return await executor.execute(tool_name, args)
+
+
+# ------------------------------------------------------------------ registry
+
+def test_every_tool_has_a_handler():
+    for tool in TOOLS:
+        name = tool["function"]["name"]
+        assert name in TOOL_NAMES
+        assert hasattr(ToolExecutor, "_tool_" + name), name
+        params = tool["function"]["parameters"]
+        assert params["type"] == "object"
+
+
+async def test_unknown_tool(executor):
+    result, ok = await call(executor, "launch_missiles")
+    assert not ok
+    assert "Unknown tool" in result
+
+
+async def test_missing_required_argument(executor):
+    result, ok = await call(executor, "read_memory_file")
+    assert not ok
+    assert "missing required argument" in result
+
+
+# ------------------------------------------------------------------ read/list
+
+async def test_read_memory_file_includes_hash(executor, campaign):
+    result, ok = await call(executor, "read_memory_file", path="World/premise.md")
+    assert ok
+    assert "FILE: World/premise.md" in result
+    assert "HASH: " in result
+    assert "melancholic fantasy" in result
+
+
+async def test_path_traversal_rejected(executor):
+    result, ok = await call(executor, "read_memory_file", path="../secrets.md")
+    assert not ok
+    result, ok = await call(executor, "read_memory_file", path="World/../../evil.md")
+    assert not ok
+
+
+async def test_list_memory_files(executor):
+    result, ok = await call(executor, "list_memory_files")
+    assert ok
+    assert "World/" in result or "World" in result
+    assert "campaign.md" in result
+
+
+async def test_search_memory_files(executor, campaign):
+    campaign.store.create("Places/mill.md", "# The Mill\n\nGrinds grain by the river.\n",
+                          frontmatter={"id": "mill", "type": "place", "name": "Mill"})
+    result, ok = await call(executor, "search_memory_files", query="grain")
+    assert ok
+    line = json.loads(result.splitlines()[0])
+    assert line["path"] == "Places/mill.md"
+
+
+# ------------------------------------------------------------------ create/update
+
+async def test_create_memory_file_auto_id(executor, campaign):
+    result, ok = await call(executor, "create_memory_file",
+                            path="Characters/baker.md",
+                            content="# The Baker\n\nFlour on her apron.\n",
+                            frontmatter={"type": "character", "name": "The Baker"})
+    assert ok
+    fr = campaign.store.read("Characters/baker.md")
+    assert fr.frontmatter["id"] == "baker"  # auto stable id from stem
+    assert fr.frontmatter["created_at"] and fr.frontmatter["updated_at"]
+    assert "Created Characters/baker.md" in result
+
+
+async def test_create_duplicate_fails(executor, campaign):
+    await call(executor, "create_memory_file", path="Notes.md", content="# Notes\n")
+    result, ok = await call(executor, "create_memory_file", path="Notes.md", content="# again\n")
+    assert not ok
+    assert "already exists" in result
+
+
+async def test_update_replace_preserves_frontmatter(executor, campaign):
+    campaign.store.create("Characters/baker.md", "# Baker\n\n## Description\n\nOld.\n",
+                          frontmatter={"id": "baker", "type": "character", "name": "Baker"})
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/baker.md",
+                            content="# Baker\n\n## Description\n\nNew, warmer.\n")
+    assert ok
+    fr = campaign.store.read("Characters/baker.md")
+    assert fr.frontmatter["id"] == "baker"
+    assert "New, warmer." in fr.body
+
+
+async def test_update_hash_conflict_reported(executor, campaign):
+    campaign.store.create("Notes.md", "# Notes\n\nv1\n")
+    h = campaign.store.read("Notes.md").hash
+    campaign.store.write("Notes.md", "# Notes\n\nv2\n")  # simulate a concurrent edit
+    result, ok = await call(executor, "update_memory_file", path="Notes.md",
+                            content="# Notes\n\nv3\n", expected_hash=h)
+    assert not ok
+    assert "Conflict" in result
+
+
+async def test_update_append_mode(executor, campaign):
+    campaign.store.create("Journal/events.md", "# Events\n")
+    result, ok = await call(executor, "update_memory_file", path="Journal/events.md",
+                            content="The player promised to return.", mode="append")
+    assert ok
+    body = campaign.store.read("Journal/events.md").body
+    assert "The player promised to return." in body
+    assert "# Events" in body
+
+
+async def test_update_replace_section(executor, campaign):
+    campaign.store.create("Characters/baker.md",
+                          "# Baker\n\n## Description\n\nOld.\n\n## Secrets\n\nKnows the roads.\n")
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/baker.md",
+                            content="Mid-aged, missing two fingers.",
+                            mode="replace_section", section_heading="## Description")
+    assert ok
+    body = campaign.store.read("Characters/baker.md").body
+    assert "Mid-aged" in body and "Old." not in body
+    assert "Knows the roads." in body
+
+
+async def test_set_frontmatter_keeps_body(executor, campaign):
+    campaign.store.create("Quests/q.md", "# Quest\n\nDetails.\n",
+                          frontmatter={"id": "q1", "type": "quest", "status": "active"})
+    result, ok = await call(executor, "set_frontmatter", path="Quests/q.md",
+                            updates={"status": "completed"})
+    assert ok
+    fr = campaign.store.read("Quests/q.md")
+    assert fr.frontmatter["status"] == "completed"
+    assert "Details." in fr.body
+
+
+# ------------------------------------------------------------------ move/archive/delete
+
+async def test_move_rewrites_links(executor, campaign):
+    campaign.store.create("Places/inn.md", "# Inn\n", frontmatter={"id": "inn", "type": "place"})
+    campaign.store.create("World/notes.md", "At the [[Places/inn]].\n")
+    result, ok = await call(executor, "move_memory_file",
+                            from_path="Places/inn.md", to_path="Places/the-antler-inn.md")
+    assert ok
+    assert "[[Places/the-antler-inn.md]]" in campaign.store.read("World/notes.md").content
+
+
+async def test_archive(executor, campaign):
+    campaign.store.create("Temp.md", "# Temp\n")
+    result, ok = await call(executor, "archive_memory_file", path="Temp.md")
+    assert ok
+    assert result.startswith("Archived to Archive/")
+    assert not campaign.store.exists("Temp.md")
+
+
+async def test_delete_requires_confirm(executor, campaign):
+    campaign.store.create("Temp.md", "# Temp\n")
+    result, ok = await call(executor, "delete_memory_file", path="Temp.md")
+    assert not ok
+    assert "confirm" in result
+    assert campaign.store.exists("Temp.md")
+    result, ok = await call(executor, "delete_memory_file", path="Temp.md", confirm=True)
+    assert ok
+    assert not campaign.store.exists("Temp.md")
+
+
+async def test_delete_protects_campaign_file(executor, campaign):
+    result, ok = await call(executor, "delete_memory_file", path="campaign.md", confirm=True)
+    assert not ok
+    assert campaign.store.exists("campaign.md")
+
+
+# ------------------------------------------------------------------ skills
+
+async def test_list_skills_shows_seeds(executor):
+    result, ok = await call(executor, "list_skills")
+    assert ok
+    assert "slow-narrative-pacing" in result
+    assert "character-continuity" in result
+
+
+async def test_load_skill(executor):
+    result, ok = await call(executor, "load_skill", path="Skills/slow-narrative-pacing.md")
+    assert ok
+    assert "SKILL:" in result
+    assert "Slow Narrative Pacing" in result
+
+
+async def test_load_skill_rejects_non_skill(executor, campaign):
+    result, ok = await call(executor, "load_skill", path="World/premise.md")
+    assert not ok
+    assert "not a skill" in result
+
+
+async def test_create_skill_and_duplicates(executor, campaign):
+    result, ok = await call(executor, "create_skill", name="Mystery Management",
+                            description="Keep mysteries ambiguous until earned.",
+                            content="Reveal clues only through player action.",
+                            tags=["mystery"])
+    assert ok
+    assert "Skills/mystery-management.md" in result
+    result, ok = await call(executor, "create_skill", name="Mystery Management",
+                            description="dup", content="dup")
+    assert not ok
+    assert "already exists" in result
+    assert "update_skill" in result
+
+
+async def test_update_skill_bumps_version(executor, campaign):
+    result, ok = await call(executor, "update_skill",
+                            path="Skills/slow-narrative-pacing.md",
+                            content="Revised pacing instructions.",
+                            description="Revised description.")
+    assert ok
+    fr = campaign.store.read("Skills/slow-narrative-pacing.md")
+    assert fr.frontmatter["version"] == 2
+    assert "Revised pacing instructions." in fr.body
+    assert fr.frontmatter["description"] == "Revised description."
+    assert campaign.store.versions("Skills/slow-narrative-pacing.md")
+
+
+async def test_archive_skill(executor, campaign):
+    result, ok = await call(executor, "archive_skill", path="Skills/character-continuity.md")
+    assert ok
+    assert not campaign.store.exists("Skills/character-continuity.md")
+
+
+# ------------------------------------------------------------------ images
+
+async def test_generate_image_unavailable_is_graceful(executor):
+    result, ok = await call(executor, "generate_image", prompt="a misty inn")
+    assert not ok
+    assert "unavailable" in result.lower()
+    assert "Continue the scene" in result  # guidance, not a crash
+
+
+async def test_generate_image_saves_and_links(executor, campaign):
+    fake = FakeImageProvider()
+    ex = ToolExecutor(campaign, fake, turn_id=None)
+    campaign.store.create("Places/inn.md", "# Inn\n",
+                          frontmatter={"id": "inn", "type": "place", "name": "Inn"})
+    result, ok = await call(ex, "generate_image", prompt="The Crooked Antler at dusk",
+                            purpose="location", entity_path="Places/inn.md")
+    assert ok
+    assert "Illustration saved to images/" in result
+    images = list((campaign.path / "images").glob("gen-*.png"))
+    assert len(images) == 1
+    assert images[0].read_bytes() == b"\x89PNG-fake-image-bytes"
+    fr = campaign.store.read("Places/inn.md")
+    assert fr.frontmatter["image"].startswith("images/gen-")
+    rows = campaign.db.images_for_entity("Places/inn.md")
+    assert len(rows) == 1
+    assert rows[0]["purpose"] == "location"
+
+
+async def test_generate_image_validates_purpose(campaign):
+    fake = FakeImageProvider()
+    ex = ToolExecutor(campaign, fake)
+    result, ok = await call(ex, "generate_image", prompt="x", purpose="nonsense")
+    assert not ok
+    assert "purpose" in result
+    assert fake.calls == []  # never reached the provider
+
+
+# ------------------------------------------------------------------ auditing
+
+async def test_mutations_are_attributed_and_logged(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/test.md",
+               content="# Test\n", frontmatter={"type": "character", "name": "Test"})
+    changes = campaign.db.changes()
+    gm_creates = [c for c in changes if c["author"] == "gm" and c["op"] == "create"]
+    assert gm_creates and gm_creates[0]["path"] == "Characters/test.md"

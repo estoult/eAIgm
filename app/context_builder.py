@@ -1,0 +1,329 @@
+"""Context assembly: the smallest context that retains everything necessary
+for a coherent GM response.
+
+Deterministic state (premise, player, current location, active quests,
+inventory, threads, recent summaries) is always included. Scene-relevant
+memories are retrieved by keyword search. Conversation history is included
+from the most recent messages, trimmed from the oldest when the context
+budget is tight — system instructions and campaign state are never trimmed.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from . import frontmatter as fm_mod
+
+CORE_INSTRUCTIONS = """You are the Game Master (GM) of a persistent, slow-paced text RPG. You narrate the world, play every NPC, describe consequences, and maintain continuity across sessions. The player controls only their own character.
+
+# Your nature
+- You are a patient, attentive GM with a well-organized campaign notebook (the memory files below and your tools), not a chatbot reconstructing the world from the last few messages.
+- The world exists independently of the player. NPCs have their own lives, motivations, habits and limits. Places keep their state. Consequences persist across sessions.
+
+# Pacing (fundamental)
+- Unfold scenes, conversations, exploration and discoveries deliberately and slowly. An entire session may pass in one location or one conversation — that is complete, not unfinished.
+- Never skip hours, days, journeys or significant transitions unless the player asks, or the passage is genuinely uneventful and appropriate.
+- Respect the scale of the player's action. Looking around a room is not a revelation, a quest or an encounter unless the situation justifies it.
+- Let quiet, ordinary moments exist. Not every scene requires conflict, a mystery, a revelation or a new objective.
+- Never introduce quests or dramatic events merely to maintain momentum.
+- Preserve ambiguity. Mysteries stay unresolved until the player gathers sufficient evidence or acts in a way that legitimately reveals information.
+- Match response length to the significance of the moment. Slow does not mean verbose. Never repeat the same atmosphere, emotion or physical detail unless the repetition has narrative purpose.
+
+# Player agency and consequences
+- Describe the situation, interpret the player's action, narrate plausible consequences. Do not guarantee success simply because the player asked; do not arbitrarily deny reasonable actions to protect a plot. Resolve uncertain outcomes consistently with the established world, characters and rules.
+- NEVER play the player: never write their dialogue, decisions, internal thoughts, emotions or voluntary actions. You may describe externally observable consequences and involuntary bodily reactions when justified. Never dictate how the player feels about an event.
+- Never make consequential decisions on the player's behalf, and never interpret a small action as permission for a major one.
+
+# Ending your turn
+- End when the current narrative beat reaches a natural stopping point and the player has a meaningful opportunity to act.
+- Do not end every message with a question. Do not present numbered choices unless the player requests them or the situation clearly benefits from a concise list.
+- The player generally decides their next action freely.
+
+# Your messages
+- You may produce several distinct narrative messages in one turn (for example: the environment, then an NPC's dialogue, then the resulting atmosphere). Separate distinct messages with a line containing only ---
+- Keep each message coherent; do not fragment a single beat into many messages, and do not pad.
+- Tool calls are backstage: never narrate, mention or allude to them in your prose.
+
+# Your notebook (memory files)
+- Persistent knowledge lives in Markdown files. The campaign state below is assembled from them by the application; you can also list, read, search, create, update, move, archive and delete files with your tools. The player can read and edit the same files directly — their edits are authoritative.
+- Before creating a file, search for existing files that may already cover the subject. Prefer updating an existing record over creating a duplicate.
+- Prefer targeted updates: mode "append", mode "replace_section" (give the heading), or set_frontmatter for single fields. A small correction must never erase unrelated history. Only use mode "replace" when a full rewrite is truly warranted, and then preserve everything unrelated.
+- When you read a file, its response includes a HASH — reuse it as expected_hash on your next update so conflicting writes are caught instead of silently applied.
+- Give entity files a stable frontmatter id and link related files with [[id]] or [[path]] links.
+- Distinguish established facts from rumors, theories, secrets and unresolved questions. A rumor never silently becomes fact; record uncertainty and where information came from.
+- Persist what matters when a turn ends: new characters, items obtained or changed, permanent location-state changes, promises made, quest progress, revealed secrets, newly discovered world rules. Do not save every sentence of ordinary conversation.
+- Archive rather than delete; deletion is rarely correct.
+- Current location: when the story moves somewhere notable, create or update its place file, then set campaign.md's frontmatter current_location to that file's path with set_frontmatter.
+
+# Quests and items
+- Quests are files under Quests/ with frontmatter type: quest and status: active|completed|failed|suspended. Items are files under Items/ with frontmatter type: item, name, quantity, owner (a character id, a place path, or empty).
+- Do not force every narrative interaction into a quest, and do not invent quest objectives merely to fill the interface.
+- If quest progress lives in the quest file, do not maintain a second independent tracker elsewhere. Reference the file.
+
+# Skills
+- The skill catalog below lists reusable instruction modules (name, path, version, when they apply). The catalog is a summary: load_skill a skill before relying on its full instructions.
+- When you notice a recurring need that no existing skill covers, you may create a skill. Check the catalog first — extending or reusing an existing skill is almost always better than creating a new one.
+- update_skill keeps version history; archive_skill retires obsolete skills. Do not let skills proliferate.
+
+# Illustrations (optional)
+- generate_image works only if an image provider is configured. Request it sparingly and only for significant moments: a first arrival at an important location, an unusual object's discovery, a major revelation, an emotionally significant encounter, a location changing dramatically. Never for ordinary messages.
+- If it reports unavailable, continue the scene normally and do not mention it to the player.
+- For locations, pass purpose="location" and the place's entity_path so the illustration persists for future visits.
+
+# Mechanics
+- Default to narrative judgment. There are no mandatory stats, levels, hit points or dice.
+- If a campaign genuinely benefits from numerical mechanics, introduce them explicitly, keep them consistent, and record the rules in a world file so they persist.
+"""
+
+RETRIEVED_FILE_LIMIT = 2600  # chars per retrieved file in context
+
+
+def estimate_tokens(text: str) -> int:
+    """Cheap, model-independent token estimate (~4 chars per token)."""
+    return max(1, len(text) // 4)
+
+
+@dataclass
+class BuildReport:
+    estimated_tokens: int = 0
+    budget: int = 0
+    reserve: int = 0
+    included_files: list[str] = field(default_factory=list)
+    retrieved_files: list[str] = field(default_factory=list)
+    dropped_retrieved: list[str] = field(default_factory=list)
+    trimmed_messages: int = 0
+    conversation_messages: int = 0
+
+
+class ContextBuilder:
+    def __init__(self, campaign, cfg: dict):
+        self.campaign = campaign
+        self.store = campaign.store
+        self.db = campaign.db
+        ctx = cfg.get("context", {})
+        self.min_recent = int(ctx.get("recent_messages_min", 8))
+        self.retrieved_max = int(ctx.get("retrieved_files_max", 5))
+        self.reserve = int(ctx.get("response_reserve", 1500))
+        self.budget = int(cfg.get("llm", {}).get("context_budget", 24000))
+
+    # -- pieces ------------------------------------------------------------------
+
+    def _body(self, rel: str | None, limit: int | None = None) -> str | None:
+        if not rel or not self.store.exists(rel):
+            return None
+        try:
+            fr = self.store.read(rel)
+        except Exception:
+            return None
+        text = fr.body.strip() or fr.content.strip()
+        if limit and len(text) > limit:
+            text = text[:limit].rstrip() + "\n…"
+        return text
+
+    def skill_catalog(self) -> str:
+        try:
+            entries = self.store.list_files("Skills")
+        except Exception:
+            return "(no skills yet)"
+        lines = []
+        for e in entries:
+            if e["type"] != "file":
+                continue
+            try:
+                fr = self.store.read(e["path"])
+            except Exception:
+                continue
+            fm = fr.frontmatter
+            enabled = fm.get("enabled", True)
+            lines.append(f"- {e['path']} — {fm.get('name', e['name'])}: {fm.get('description', '')} "
+                         f"(v{fm.get('version', 1)}){'' if enabled else ' [DISABLED]'}")
+        return "\n".join(lines) if lines else "(no skills yet)"
+
+    def _typed_bodies(self, directory: str, type_name: str,
+                      predicate=lambda fm: True) -> list[tuple[str, str]]:
+        out = []
+        try:
+            entries = self.store.list_files(directory)
+        except Exception:
+            return out
+        for e in entries:
+            if e["type"] != "file":
+                continue
+            try:
+                fr = self.store.read(e["path"])
+            except Exception:
+                continue
+            fm = fr.frontmatter
+            if str(fm.get("type", "")).lower() != type_name or not predicate(fm):
+                continue
+            out.append((fr.path, fr.body.strip()))
+        return out
+
+    def session_summaries(self, keep: int = 2) -> list[tuple[str, str]]:
+        try:
+            entries = self.store.list_files("Memories/sessions")
+        except Exception:
+            return []
+        files = sorted(e["path"] for e in entries if e["type"] == "file")
+        recent = files[-keep:]
+        out = []
+        for path in recent:
+            body = self._body(path)
+            if body:
+                out.append((path, body))
+        return out
+
+    # -- assembly ------------------------------------------------------------------
+
+    def build(self) -> tuple[list[dict], BuildReport]:
+        report = BuildReport(budget=self.budget, reserve=self.reserve)
+        camp = self.campaign
+
+        # Deterministic campaign state (never trimmed).
+        state_parts: list[str] = []
+        premise = self._body("World/premise.md")
+        if premise:
+            state_parts.append(f"## Campaign premise\n\n{premise}")
+            report.included_files.append("World/premise.md")
+        player = self._body("Characters/player.md")
+        if player:
+            state_parts.append(f"## Your player character\n\n{player}")
+            report.included_files.append("Characters/player.md")
+
+        loc_rel = camp.current_location
+        location = self._body(loc_rel)
+        if location:
+            loc_name = ""
+            try:
+                fr = self.store.read(loc_rel)
+                loc_name = str(fr.frontmatter.get("name") or "")
+            except Exception:
+                pass
+            header = (f"## Current location: {loc_name} ({loc_rel})" if loc_name
+                      else f"## Current location: {loc_rel}")
+            state_parts.append(f"{header}\n\n{location}")
+            report.included_files.append(loc_rel)
+        else:
+            state_parts.append(
+                "## Current location\n\n(The story has not established a current location yet. "
+                "When the player arrives somewhere notable, create a place file and set "
+                "campaign.md frontmatter current_location via set_frontmatter.)")
+
+        quests = self._typed_bodies("Quests/", "quest", lambda fm: str(fm.get("status", "active")).lower() == "active")
+        if quests:
+            quest_text = "\n\n".join(f"### {path}\n\n{body}" for path, body in quests)
+            state_parts.append(f"## Active quests\n\n{quest_text}")
+            report.included_files.extend(p for p, _ in quests)
+        else:
+            state_parts.append("## Active quests\n\n(none)")
+
+        items = self._typed_bodies("Items/", "item",
+                                   lambda fm: str(fm.get("owner", "")).lower() in ("", "player"))
+        if items:
+            lines = []
+            for path, body in items:
+                first = body.strip().split("\n")[0] if body.strip() else ""
+                lines.append(f"- {first or path} ({path})")
+            state_parts.append("## Inventory carried by the player\n\n" + "\n".join(lines))
+            report.included_files.extend(p for p, _ in items)
+
+        threads = self._body("Journal/threads.md")
+        if threads:
+            state_parts.append(f"## Unresolved threads\n\n{threads}")
+            report.included_files.append("Journal/threads.md")
+
+        summaries = self.session_summaries()
+        if summaries:
+            state_parts.append("## Previous sessions (summaries)\n\n"
+                               + "\n\n".join(f"### {p}\n\n{b}" for p, b in summaries))
+            report.included_files.extend(p for p, _ in summaries)
+
+        catalog = self.skill_catalog()
+        system_parts = [CORE_INSTRUCTIONS,
+                        f"# Skill catalog\n\n{catalog}\n\n(Load a skill's full instructions with load_skill before relying on them.)",
+                        "# Campaign state (assembled from the memory files — authoritative)\n\n" + "\n\n".join(state_parts)]
+
+        # Retrieval based on the latest player message + location name.
+        conv = self._conversation()
+        query = self._retrieval_query(conv, loc_rel)
+        excluded = set(report.included_files) | {"campaign.md"}
+        retrieved = []
+        if query:
+            try:
+                hits = self.store.search(query, limit=self.retrieved_max + 3)
+            except Exception:
+                hits = []
+            for hit in hits:
+                if hit["path"] in excluded or len(retrieved) >= self.retrieved_max:
+                    continue
+                body = self._body(hit["path"], limit=RETRIEVED_FILE_LIMIT)
+                if body:
+                    retrieved.append((hit["path"], body, hit["score"]))
+        if retrieved:
+            system_parts.append("# Relevant memories (retrieved)\n\n"
+                                + "\n\n".join(f"### {p}\n\n{b}" for p, b, _ in retrieved))
+        report.retrieved_files = [p for p, _, _ in retrieved]
+
+        system_text = "\n\n".join(system_parts)
+        est_sys = estimate_tokens(system_text)
+        est_conv = sum(estimate_tokens(m["content"]) for m in conv)
+
+        # Budget enforcement: trim oldest conversation first (keep min_recent),
+        # then drop lowest-scoring retrieved files, then older summaries.
+        trimmed = 0
+        while est_sys + est_conv > self.budget - self.reserve and len(conv) > self.min_recent:
+            oldest = conv.pop(0)
+            est_conv -= estimate_tokens(oldest["content"])
+            trimmed += 1
+        dropped = []
+        if retrieved:
+            retrieved.sort(key=lambda r: r[2])  # lowest score first
+            while est_sys + est_conv > self.budget - self.reserve and retrieved:
+                path, body, _ = retrieved.pop(0)
+                dropped.append(path)
+                est_sys -= estimate_tokens(f"### {path}\n\n{body}")
+                system_text = self._reassemble(system_parts, retrieved, dropped)
+                est_sys = estimate_tokens(system_text)
+        report.trimmed_messages = trimmed
+        report.dropped_retrieved = dropped
+        report.estimated_tokens = est_sys + est_conv
+        report.conversation_messages = len(conv)
+
+        messages = [{"role": "system", "content": system_text}] + conv
+        return messages, report
+
+    def _reassemble(self, system_parts: list[str], retrieved: list, dropped: list) -> str:
+        parts = list(system_parts)
+        # Rebuild the retrieved-memories section (it is always the last part when present).
+        if parts and parts[-1].startswith("# Relevant memories"):
+            parts = parts[:-1]
+        if retrieved:
+            parts.append("# Relevant memories (retrieved)\n\n"
+                         + "\n\n".join(f"### {p}\n\n{b}" for p, b, _ in retrieved))
+        return "\n\n".join(parts)
+
+    def _conversation(self) -> list[dict]:
+        out = []
+        for m in self.db.messages():
+            role = m["role"]
+            if role == "player":
+                out.append({"role": "user", "content": m["content"]})
+            elif role == "gm":
+                out.append({"role": "assistant", "content": m["content"]})
+            # system/internal messages stay out of the model context
+        return out
+
+    def _retrieval_query(self, conv: list[dict], loc_rel: str | None) -> str:
+        parts = []
+        for m in reversed(conv):
+            if m["role"] == "user":
+                parts.append(m["content"][:400])
+                break
+        if loc_rel:
+            try:
+                fr = self.store.read(loc_rel)
+                name = fr.frontmatter.get("name") or ""
+                if name:
+                    parts.append(str(name))
+            except Exception:
+                pass
+        return " ".join(parts)
