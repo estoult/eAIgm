@@ -55,7 +55,7 @@ boundary below), `--port 9000`, `--reload` (dev).
 
 | Column | What it shows |
 |---|---|
-| **Left — Game State** | Current location (name, illustration, time/weather when the GM records them), active quests with status, your character + inventory. Parsed live from the authoritative Markdown files — it can never contradict them. |
+| **Left — Game State** | Calendar (the campaign Day counter), current location (name + illustration only), and the To-Do list (pinned `- [ ]` items from `Journal/todo.md` + active quests). Parsed live from the authoritative Markdown files — it can never contradict them. |
 | **Center — Narrative** | The transcript. The GM may send several messages per turn (separated by `---` in its output). Streaming while it thinks; tool activity shown as small monoline entries. Cancel button while a turn runs. |
 | **Right — Campaign Memory** | An IDE-style explorer over the campaign's Markdown files: browse, search, open, edit, preview, rename/move, archive, delete, version history + restore. Every change is attributed (player / GM) and recorded. |
 
@@ -69,12 +69,13 @@ enforced server-side, not just in the frontend.
 Each campaign is a directory: `data/campaigns/<slug>/`
 
 ```text
-campaign.md                  ← config: current_location, name (frontmatter)
+campaign.md                  ← config: day, current_location, name (frontmatter)
 World/premise.md             ← the campaign premise (seeded)
 Characters/player.md         ← your character (seeded)
 Skills/*.md                  ← narrative skill modules (2 seeded)
 Places/ Characters/ …        ← created and grown by the GM during play
 Quests/ Items/ …             ← quests & items as structured Markdown
+Journal/                     ← threads.md (current state) + todo.md (pinned to-dos)
 Memories/sessions/*.md       ← session summaries
 Archive/                     ← soft-deleted files (searchable, restorable)
 images/                      ← generated illustrations
@@ -102,7 +103,8 @@ logs everything (`tool_calls` + `changes` tables, per-turn):
 
 `list_memory_files` · `read_memory_file` · `search_memory_files` ·
 `create_memory_file` · `update_memory_file` · `append_to_file` ·
-`replace_section` · `set_frontmatter` · `move_memory_file` ·
+`replace_section` · `set_frontmatter` · `advance_day` (calendar) ·
+`move_memory_file` ·
 `archive_memory_file` · `delete_memory_file` (confirm required) ·
 `list_skills` · `load_skill` · `create_skill` · `update_skill` ·
 `archive_skill` · `generate_image` (optional provider)
@@ -115,13 +117,26 @@ turns are marked `interrupted` at startup; committed files/messages survive).
 ## Context & continuity
 
 Every turn the app assembles a **bounded context** (default 24k tokens):
-core GM instructions → premise → player character → current location → active
-quests & inventory → relevant memories (local keyword retrieval over the same
-files you see) → session summaries → recent conversation → skill catalog.
+core GM instructions → calendar (Day N) & to-dos → premise → player character
+→ current location → quests & inventory → relevant memories (local keyword
+retrieval over the same files you see) → session summaries → recent
+conversation → skill catalog.
 Deterministic state is never trimmed; conversation history is trimmed from the
 oldest first, and after N messages (default 24) a session summary is generated
 into `Memories/sessions/`. Skills load on demand: the GM sees a compact
 catalog and reads full skill files only when relevant.
+
+## Coherence dream pass (🌙 Dream)
+
+A user-triggered maintenance reflection over the campaign notebook: the model
+replays the memory files + the recent conversation, then audits time stamps
+("Day N" vs. stale relative time), location, inventory, threads, to-dos,
+duplicates and contradictions — and repairs them with the same validated
+tools. Strict rules: **no invention** (rephrase / consolidate / re-stamp
+only), archive instead of delete, `Skills/` untouched, recency wins. It
+writes no narration, never touches the transcript, runs under the memory lock
+(409 while a turn is active), and finishes with a report: what was checked,
+what changed and why.
 
 ## Image generation (optional)
 
