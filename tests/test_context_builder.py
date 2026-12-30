@@ -178,3 +178,41 @@ def test_state_reminder_missing_location_file(campaign):
     campaign.set_current_location("Places/nowhere.md")
     reminders = state_reminders(campaign, campaign.store)
     assert any("missing file" in r for r in reminders)
+
+
+# ------------------------------------------------------------------ calendar
+
+def test_day_and_todo_in_deterministic_state(campaign):
+    campaign.store.create("Journal/todo.md",
+                          "# To-do\n\n- [ ] Go to the market during the day\n",
+                          frontmatter={"id": "todo", "type": "journal", "name": "To-do"})
+    messages, report = build(campaign)
+    system = messages[0]["content"]
+    assert "## Calendar" in system
+    assert "Day 1" in system
+    assert "Go to the market during the day" in system
+    assert "Journal/todo.md" in report.included_files
+
+
+def test_calendar_instructions_present():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "# Calendar & time" in CORE_INSTRUCTIONS
+    assert "advance_day" in CORE_INSTRUCTIONS
+    assert "Day N" in CORE_INSTRUCTIONS
+    assert "one night is one day" in CORE_INSTRUCTIONS
+
+
+def test_protocol_covers_todo_items_and_calendar(campaign):
+    system = build(campaign)[0][0]["content"]
+    assert "Journal/todo.md" in system
+    assert "- [ ]" in system
+    assert "CALENDAR" in system
+
+
+def test_state_reminder_when_day_missing(campaign):
+    from app import frontmatter as fm_mod
+    from app.context_builder import state_reminders
+    content = campaign.store.read("campaign.md").content
+    campaign.store.write("campaign.md", fm_mod.update_frontmatter(content, {}, ["day"]))
+    reminders = state_reminders(campaign, campaign.store)
+    assert any("day" in r for r in reminders)

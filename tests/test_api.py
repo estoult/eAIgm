@@ -315,6 +315,42 @@ def test_retry_rejected_while_busy(client, slug):
         set_turn_state(slug, "idle")
 
 
+# ---------------------------------------------------------------- dream pass
+
+def test_dream_streams_report(client, slug, monkeypatch):
+    provider = ScriptedProvider([ChatResult(content="All coherent. No changes.")])
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
+    monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
+
+    with client.stream("POST", f"/api/campaigns/{slug}/dream", json={}) as r:
+        assert r.status_code == 200
+        body = r.read().decode()
+    assert "event: done" in body
+    done = json.loads([l for l in body.splitlines() if l.startswith("data:")][-1][6:])
+    assert done["status"] == "complete"
+    assert done["report"] == "All coherent. No changes."
+    assert client.get(f"/api/campaigns/{slug}/turn-state").json()["state"] == "idle"
+    # the dream never touches the transcript
+    assert client.get(f"/api/campaigns/{slug}/messages").json()["messages"] == []
+
+
+def test_dream_without_provider_is_rejected(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/dream", json={})
+    assert r.status_code == 400
+    assert "Settings" in r.json()["detail"]
+
+
+def test_dream_busy_conflict(client, slug, monkeypatch):
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: ScriptedProvider([]))
+    set_turn_state(slug, "generating")
+    try:
+        r = client.post(f"/api/campaigns/{slug}/dream", json={})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "turn_active"
+    finally:
+        set_turn_state(slug, "idle")
+
+
 # ------------------------------------------------------------ export/import
 
 def test_export_import_roundtrip(client, slug):

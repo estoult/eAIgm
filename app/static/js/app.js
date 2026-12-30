@@ -1,7 +1,7 @@
 /* An Evolving AI Game Master — frontend application logic.
    Vanilla JS, no build step. Talks to the local FastAPI backend via js/api.js. */
 
-import { api, streamTurn, retryTurn } from "./api.js";
+import { api, streamTurn, retryTurn, runDream } from "./api.js";
 
 /* ============================== state ============================== */
 
@@ -189,6 +189,7 @@ function bindGlobalEvents() {
   });
   $("#btnDeleteCampaign").addEventListener("click", deleteCampaignFlow);
   $("#btnSettings").addEventListener("click", () => openSettings());
+  $("#btnDream").addEventListener("click", runDreamPass);
 
   // collapsible panels
   document.querySelectorAll(".collapse-btn").forEach((btn) => {
@@ -341,9 +342,15 @@ function fileLink(path, label) {
 
 function renderLeftPanel() {
   const st = S.campState || {};
+  renderDay(st.day);
   renderLocation(st.current_location);
-  renderQuests(st.quests || []);
-  renderCharacter(st.player, st.inventory || []);
+  renderTodo(st.todos || [], st.quests || []);
+}
+
+function renderDay(day) {
+  const box = $("#dayContent");
+  box.innerHTML = "";
+  box.append(el("div", { class: "day-num", text: `Day ${day || 1}` }));
 }
 
 function renderLocation(loc) {
@@ -358,53 +365,73 @@ function renderLocation(loc) {
       onerror: (e) => e.target.remove() }));
   }
   box.append(el("div", { class: "loc-name", text: loc.name }));
-  if (loc.description) box.append(el("div", { class: "loc-desc", text: loc.description }));
-  const fm = loc.frontmatter || {};
-  for (const [key, label] of [["time_of_day", "Time"], ["weather", "Weather"], ["situation", "Situation"]]) {
-    if (fm[key]) box.append(el("div", { class: "loc-desc", text: `${label}: ${fm[key]}` }));
-  }
   box.append(el("div", { class: "loc-filelink" }, fileLink(loc.path, "Open location file")));
 }
 
-function renderQuests(quests) {
-  const box = $("#questsContent");
+function renderTodo(todos, quests) {
+  const box = $("#todoContent");
   box.innerHTML = "";
-  const order = { active: 0, suspended: 1, completed: 2, failed: 3 };
-  const sorted = [...quests].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
-  if (!sorted.length) {
-    box.append(el("p", { class: "empty", text: "No quests. Not every moment needs one." }));
+  const active = (quests || []).filter((q) => q.status === "active");
+  if (!todos.length && !active.length) {
+    box.append(el("p", { class: "empty", text: "Nothing pinned right now — the GM adds things worth doing here." }));
     return;
   }
-  for (const q of sorted) {
-    box.append(el("div", { class: "quest-item" },
-      el("div", { class: "quest-title" },
-        el("span", { text: q.name }),
-        el("span", { class: `quest-status ${q.status}`, text: q.status })),
-      q.description ? el("div", { class: "quest-desc", text: q.description }) : null,
-      fileLink(q.path, "Open quest file")));
+  for (const item of todos) {
+    box.append(el("div", { class: "todo-item" },
+      el("span", { class: "todo-box", text: "☐" }),
+      el("span", { text: item })));
+  }
+  for (const q of active) {
+    box.append(el("div", { class: "todo-item quest" },
+      el("span", { class: "todo-box", text: "⚑" }),
+      el("span", { text: q.name })));
   }
 }
 
-function renderCharacter(player, inventory) {
-  const box = $("#characterContent");
-  box.innerHTML = "";
-  if (player) {
-    box.append(el("div", { class: "char-name", text: player.name }));
-    if (player.description) box.append(el("div", { class: "char-desc", text: player.description }));
-    box.append(el("div", { class: "loc-filelink" }, fileLink(player.path, "Open character file")));
-  } else {
-    box.append(el("p", { class: "empty", text: "No player character file found." }));
+/* ============================== dream pass ============================== */
+
+async function runDreamPass() {
+  if (!S.slug) return toast("Create or select a campaign first", "error");
+  if (S.busy) return toast("The GM is active — dream again once it's done", "error");
+  const btn = $("#btnDream");
+  btn.disabled = true;
+  setBusy(true);
+  showTurnStatus("🌙 Dreaming — auditing the campaign notebook for coherence…");
+  let result = null;
+  try {
+    result = await runDream(S.slug, {
+      onEvent: (event, data) => {
+        if (event === "dream_status") {
+          showTurnStatus(`🌙 Dreaming — coherence pass, iteration ${data.iteration}/${data.max_iterations}…`);
+        }
+      },
+      onError: (message) => showTurnStatus(message, "error"),
+    });
+  } catch (err) {
+    showTurnStatus(err.message, "error");
+    toast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    setBusy(false);
+    showTurnStatus("");
+    await refreshAll();
   }
-  const mine = inventory.filter((it) => (it.owner || "player") === "player" || !it.owner);
-  if (mine.length) {
-    box.append(el("h3", { class: "side-heading", style: "margin-top:14px", text: "Inventory" }));
-    for (const it of mine) {
-      box.append(el("div", { class: "inv-item" },
-        el("span", { text: it.equipped ? `⚔ ${it.name}` : it.name }),
-        el("span", { class: "inv-qty", text: it.quantity > 1 ? `×${it.quantity}` : "" })));
-    }
-    box.append(el("div", { class: "loc-filelink" }, fileLink("Items/", "Browse items")));
-  }
+  if (result && result.status === "complete") showDreamReport(result);
+  else if (result && result.status === "cancelled") toast("Dream pass cancelled.", "info");
+}
+
+function showDreamReport(res) {
+  const meta = `${res.iterations} iteration${res.iterations === 1 ? "" : "s"} · `
+    + `${res.tool_calls} tool call${res.tool_calls === 1 ? "" : "s"} · `
+    + `${res.tokens_in}↑ / ${res.tokens_out}↓ tokens`;
+  const { close } = openModal({
+    title: "🌙 Dream pass — coherence report",
+    wide: true,
+    body: el("div", { class: "dream-report" },
+      el("div", { class: "dream-meta", text: meta }),
+      el("div", { class: "dream-body", html: mdToHtml(res.report || "(the pass produced no report)") })),
+    footer: [el("button", { class: "primary-btn", text: "Close", onclick: () => close() })],
+  });
 }
 
 /* ============================== markdown ============================== */

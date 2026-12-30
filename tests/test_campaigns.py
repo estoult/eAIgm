@@ -109,3 +109,36 @@ def test_import_rejects_foreign_zip(service, tmp_path):
         zf.writestr("random.txt", "not a campaign")
     with pytest.raises(ValueError):
         service.import_zip(bad)
+
+
+# ------------------------------------------------------------------ calendar
+
+def test_new_campaign_starts_at_day_1(campaign):
+    assert campaign.day == 1
+    fr = campaign.store.read("campaign.md")
+    assert fr.frontmatter.get("day") == 1
+
+
+def test_advance_day_updates_frontmatter(campaign):
+    assert campaign.advance_day() == 2
+    assert campaign.advance_day(30) == 32
+    assert campaign.day == 32
+    assert campaign.store.read("campaign.md").frontmatter["day"] == 32
+
+
+def test_day_defaults_to_1_when_field_missing(campaign):
+    from app import frontmatter as fm_mod
+    content = campaign.store.read("campaign.md").content
+    campaign.store.write("campaign.md", fm_mod.update_frontmatter(content, {}, ["day"]))
+    assert campaign.day == 1
+
+
+def test_get_state_includes_day_and_todos(campaign):
+    state = campaign.get_state()
+    assert state["day"] == 1
+    assert state["todos"] == []
+    campaign.store.create("Journal/todo.md",
+                          "# To-do\n\n- [ ] Fix Pip's wrist\n- [x] Done thing\n",
+                          frontmatter={"id": "todo", "type": "journal", "name": "To-do"})
+    state = campaign.get_state()
+    assert state["todos"] == ["Fix Pip's wrist"]

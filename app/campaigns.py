@@ -103,19 +103,71 @@ class Campaign:
         except Exception:
             pass
 
+    # -- calendar ---------------------------------------------------------------
+
+    @property
+    def day(self) -> int:
+        """The campaign calendar day (campaign.md frontmatter ``day``, 1-based).
+
+        The story starts on Day 1; the GM advances it with advance_day when a
+        night falls or time is skipped, so memory notes can be stamped 'Day N'
+        instead of relative words that go stale.
+        """
+        try:
+            fr = self.store.read("campaign.md")
+            value = fr.frontmatter.get("day")
+            if value is not None:
+                return max(1, int(value))
+        except Exception:
+            pass
+        return 1
+
+    def advance_day(self, days: int = 1, author: str = "system") -> int:
+        """Move the campaign calendar forward; returns the new day number."""
+        days = max(1, min(int(days), 3650))
+        new_day = self.day + days
+        try:
+            self.store.set_frontmatter("campaign.md",
+                                       updates={"day": new_day},
+                                       author=author)
+        except Exception:
+            pass
+        return new_day
+
     def turn_state(self) -> str:
         return self.db.turn_state
 
     # -- sidebar state (parsed from the authoritative files) -------------------
+
+    def todo_items(self) -> list[str]:
+        """Unchecked '- [ ]' items from Journal/todo.md — the player's To-Do panel.
+
+        The GM maintains this list (Memory protocol #4): actionable commitments
+        and plans the player can act on, not mysteries (those live in threads).
+        """
+        if not self.store.exists("Journal/todo.md"):
+            return []
+        try:
+            body = self.store.read("Journal/todo.md").body
+        except Exception:
+            return []
+        items = []
+        for line in body.splitlines():
+            m = re.match(r"^\s*[-*]\s+\[\s\]\s+(.+?)\s*$", line)
+            if m:
+                items.append(m.group(1))
+        return items
 
     def get_state(self) -> dict:
         state: dict = {
             "slug": self.slug,
             "name": self.name,
             "turn_state": self.turn_state(),
+            "day": self.day,
             "current_location": None,
             "player": None,
             "quests": [],
+            "todos": [],
             "inventory": [],
         }
         loc_rel = self.current_location
@@ -145,6 +197,7 @@ class Campaign:
                 pass
         for entry in self._typed_files("Quests/", "quest"):
             state["quests"].append(entry)
+        state["todos"] = self.todo_items()
         for entry in self._typed_files("Items/", "item"):
             state["inventory"].append(entry)
         return state
@@ -267,7 +320,8 @@ class CampaignService:
                                     "the narrative premise lives in [[world-premise]].",
                      author="system",
                      frontmatter={"id": "campaign", "type": "campaign", "name": name,
-                                  "created_at": created, "current_location": ""})
+                                  "created_at": created, "current_location": "",
+                                  "day": 1})
 
         premise_body = f"# Premise\n\n{premise.strip()}\n" if premise.strip() else "# Premise\n\n_No premise written yet._\n"
         if themes:

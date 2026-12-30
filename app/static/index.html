@@ -23,6 +23,7 @@
       </div>
       <div class="topbar-right">
         <span id="connDot" class="conn-dot unknown" title="LLM connection: unknown"></span>
+        <button id="btnDream" class="ghost-btn" title="Coherence dream pass — audit and tidy the campaign notebook (time stamps, location, inventory, threads, to-dos)">🌙 Dream</button>
         <button id="btnSettings" class="ghost-btn">Settings</button>
       </div>
     </header>
@@ -39,17 +40,17 @@
           <button class="collapse-btn" data-panel="left" title="Collapse">⟨</button>
         </div>
         <div class="panel-body scroll" id="leftBody">
+          <section class="side-section" id="daySection">
+            <h3 class="side-heading">Calendar</h3>
+            <div id="dayContent" class="side-content"><p class="empty">Day 1</p></div>
+          </section>
           <section class="side-section" id="locationSection">
             <h3 class="side-heading">Current Location</h3>
             <div id="locationContent" class="side-content"><p class="empty">No location established yet.</p></div>
           </section>
-          <section class="side-section" id="questsSection">
-            <h3 class="side-heading">Active Quests</h3>
-            <div id="questsContent" class="side-content"><p class="empty">No active quests.</p></div>
-          </section>
-          <section class="side-section" id="characterSection">
-            <h3 class="side-heading">Player Character</h3>
-            <div id="characterContent" class="side-content"><p class="empty">No character file found.</p></div>
+          <section class="side-section" id="todoSection">
+            <h3 class="side-heading">To-Do</h3>
+            <div id="todoContent" class="side-content"><p class="empty">Nothing pinned right now.</p></div>
           </section>
         </div>
       </aside>

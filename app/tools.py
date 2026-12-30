@@ -226,6 +226,12 @@ TOOLS: list[dict] = [
             "expected_hash": {"type": "string"},
         }, "required": ["path"]}}},
     {"type": "function", "function": {
+        "name": "advance_day",
+        "description": "Advance the campaign calendar when the story crosses a night or skips time (one night = 1 day; a month ≈ 30; a year = 365). Notes must then use 'Day N' stamps instead of relative words ('this afternoon', 'tomorrow') that go stale. Returns the new day number.",
+        "parameters": {"type": "object", "properties": {
+            "days": {"type": "integer", "description": "Days to advance (default 1)."},
+        }, "required": []}}},
+    {"type": "function", "function": {
         "name": "list_skills",
         "description": "List the skill catalog (name, path, version, enabled state, description). Check it before creating a new skill — extending an existing skill is almost always better.",
         "parameters": {"type": "object", "properties": {}, "required": []}}},
@@ -457,6 +463,12 @@ class ToolExecutor:
                               op="frontmatter", turn_id=self.turn_id)
         shown = {k: fr.frontmatter.get(k) for k in list(updates)[:8]}
         return f"Updated frontmatter of {fr.path}: {json.dumps(shown, ensure_ascii=False)}\nHash: {fr.hash}"
+
+    async def _tool_advance_day(self, args: dict) -> str:
+        days = _as_int(args, "days", 1)
+        new_day = self.campaign.advance_day(days, author="gm")
+        return (f"Day {new_day}. Stamp the notes you touch with 'Day {new_day}' — "
+                f"never relative words ('this afternoon', 'tomorrow') that go stale.")
 
     # -- skill tools ---------------------------------------------------------------
 

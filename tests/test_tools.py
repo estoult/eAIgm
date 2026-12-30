@@ -358,3 +358,22 @@ async def test_mutations_are_attributed_and_logged(executor, campaign):
     changes = campaign.db.changes()
     gm_creates = [c for c in changes if c["author"] == "gm" and c["op"] == "create"]
     assert gm_creates and gm_creates[0]["path"] == "Characters/test.md"
+
+
+# ------------------------------------------------------------- calendar tool
+
+async def test_advance_day_tool(executor, campaign):
+    result, ok = await call(executor, "advance_day")
+    assert ok
+    assert "Day 2" in result
+    assert campaign.store.read("campaign.md").frontmatter["day"] == 2
+    result, ok = await call(executor, "advance_day", days=30)
+    assert ok
+    assert "Day 32" in result
+
+
+async def test_advance_day_tool_validates_integer(executor, campaign):
+    result, ok = await call(executor, "advance_day", days="abc")
+    assert not ok
+    assert "integer" in result
+    assert campaign.store.read("campaign.md").frontmatter["day"] == 1

@@ -143,3 +143,8 @@ export async function retryTurn(slug, messageId, handlers = {}) {
   return _streamPost(`/api/campaigns/${enc(slug)}/turns/retry`,
                      { message_id: messageId }, handlers);
 }
+
+/** Run a coherence dream pass and stream its progress + report. */
+export async function runDream(slug, handlers = {}) {
+  return _streamPost(`/api/campaigns/${enc(slug)}/dream`, {}, handlers);
+}

@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .campaigns import CampaignService
+from .dream import DreamPass
 from .memory_files import (FileConflictError, FileExistsError, MemoryError,
                            PathSafetyError)
 from .paths import ensure_data_dir
@@ -45,9 +46,12 @@ async def lifespan(app: FastAPI):
     app.state.settings = SettingsStore()
     app.state.service = service
     app.state.engines = {}
+    app.state.dreams = {}
     yield
     for engine in list(app.state.engines.values()):
         engine.cancel()
+    for dream in list(app.state.dreams.values()):
+        dream.cancel()
 
 
 app = FastAPI(title="An Evolving AI Game Master", version=__version__, lifespan=lifespan)
@@ -355,16 +359,86 @@ async def retry_turn(request: Request, slug: str, body: dict):
 @app.post("/api/campaigns/{slug}/cancel")
 async def cancel_turn(request: Request, slug: str):
     engine = request.app.state.engines.get(slug)
-    if engine is None:
-        return {"ok": False, "detail": "No active turn for this campaign"}
-    engine.cancel()
-    return {"ok": True}
+    if engine is not None:
+        engine.cancel()
+        return {"ok": True}
+    dream = getattr(request.app.state, "dreams", {}).get(slug)
+    if dream is not None:
+        dream.cancel()
+        return {"ok": True}
+    return {"ok": False, "detail": "No active turn for this campaign"}
 
 
 @app.get("/api/campaigns/{slug}/turn-state")
 def turn_state(request: Request, slug: str):
     with campaign_scope(request, slug) as campaign:
         return {"state": campaign.db.turn_state}
+
+
+@app.post("/api/campaigns/{slug}/dream")
+async def dream_pass(request: Request, slug: str, body: dict):
+    """Coherence dream pass: a bounded LLM reflection that audits and repairs
+    the campaign notebook (time stamps, location, inventory, threads, to-dos,
+    duplicates). No player turn, no transcript writes — the output is a report
+    plus file changes, streamed over SSE like a turn."""
+    campaign = open_campaign(request, slug)  # stays open for the whole stream
+    if campaign.db.turn_state != "idle":
+        state = campaign.db.turn_state
+        campaign.close()
+        raise HTTPException(status_code=409, detail={"error": "turn_active", "state": state})
+
+    cfg = _settings(request).load()
+    provider = make_chat_provider(cfg)
+    if provider is None:
+        campaign.close()
+        raise HTTPException(status_code=400, detail=(
+            "No LLM configured. Open Settings and provide the API base URL and model "
+            "(and API key if the endpoint requires one)."))
+    image_provider = make_image_provider(cfg)
+    dream = DreamPass(campaign, provider, image_provider, cfg)
+    request.app.state.dreams[slug] = dream
+
+    async def event_stream():
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def emit(event: dict) -> None:
+            await queue.put(event)
+
+        async def runner() -> None:
+            try:
+                result = await dream.run(emit=emit)
+                await queue.put({"event": "done", "data": result})
+            except TurnBusy as exc:
+                await queue.put({"event": "error", "data": {"message": str(exc)}})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                await queue.put({"event": "error",
+                                 "data": {"message": f"Dream pass failed: "
+                                                     f"{type(exc).__name__}: {exc}"}})
+            finally:
+                await queue.put(None)
+
+        task = asyncio.create_task(runner())
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield _sse(item["event"], item["data"])
+        finally:
+            # Client disconnected (or stream ended): stop the pass if still running.
+            if not task.done():
+                task.cancel()
+            request.app.state.dreams.pop(slug, None)
+            campaign.close()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                 "Connection": "keep-alive"},
+    )
 
 
 # ------------------------------------------------------------- memory files

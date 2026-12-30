@@ -1,0 +1,112 @@
+"""Tests for the coherence dream pass: a bounded LLM reflection over campaign memory."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from app.dream import DreamPass
+from app.providers.base import ChatResult, ToolCall
+from app.providers.images import NullImageProvider
+from app.turn_engine import TurnBusy
+from fakes import EventCollector, ScriptedProvider
+
+
+def tool_call(name, args, call_id="tc1"):
+    return ToolCall(id=call_id, name=name, arguments=json.dumps(args))
+
+
+async def test_dream_sees_the_notebook_and_conversation(campaign):
+    campaign.store.create("Journal/threads.md",
+                          "# Threads\n\n## Old news\n\n- something happened this afternoon\n",
+                          frontmatter={"id": "threads", "type": "journal"})
+    campaign.db.add_message("player", "narrative", "I fixed the wrist and walked home.")
+    provider = ScriptedProvider([
+        ChatResult(content="", tool_calls=[tool_call(
+            "update_memory_file",
+            {"path": "Journal/threads.md",
+             "content": "## Old news\n\n- something happened (Day 1, afternoon)\n",
+             "mode": "replace_section", "section_heading": "## Old news"})]),
+        ChatResult(content="# Dream report\n\nRestamped one section. Nothing else changed."),
+    ])
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    collector = EventCollector()
+    msgs_before = len(campaign.db.messages())
+    result = await dream.run(emit=collector)
+
+    assert result["status"] == "complete"
+    assert "Restamped one section" in result["report"]
+    # the fix was applied through the validated tools
+    body = campaign.store.read("Journal/threads.md").body
+    assert "Day 1, afternoon" in body
+    # the audit context actually contained the canon file and the conversation
+    first = provider.calls[0]["messages"]
+    assert first[0]["role"] == "system"
+    assert "something happened this afternoon" in first[0]["content"]
+    assert "Day 1" in first[0]["content"]
+    assert "I fixed the wrist" in first[1]["content"]
+    # no transcript pollution, lock released, changes recorded without a turn
+    assert len(campaign.db.messages()) == msgs_before  # dream writes no messages
+    assert campaign.db.turn_state == "idle"
+    changes = campaign.db.changes()
+    assert changes and all(c["turn_id"] is None for c in changes)
+    # progress events flowed to the consumer
+    assert collector.of("dream_status")
+    assert collector.of("tool")
+
+
+async def test_dream_without_tool_support_reports_only(campaign):
+    provider = ScriptedProvider([ChatResult(content="All coherent. No changes.")])
+    provider.supports_tools = False
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    result = await dream.run()
+    assert result["status"] == "complete"
+    assert result["report"] == "All coherent. No changes."
+    assert result["tool_calls"] == 0
+    assert campaign.db.turn_state == "idle"
+
+
+async def test_dream_rejected_while_busy(campaign):
+    campaign.db.set_turn_state("generating")
+    provider = ScriptedProvider([ChatResult(content="x")])
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    with pytest.raises(TurnBusy):
+        await dream.run()
+    assert campaign.db.turn_state == "generating"  # untouched by the rejection
+    assert provider.calls == []
+
+
+async def test_dream_caps_iterations_and_forces_a_report(campaign):
+    calls = [ChatResult(content="", tool_calls=[tool_call(
+        "read_memory_file", {"path": "World/premise.md"}, call_id=f"c{i}")])
+        for i in range(3)]
+    calls.append(ChatResult(content="Final report."))
+    provider = ScriptedProvider(calls)
+    dream = DreamPass(campaign, provider, NullImageProvider(),
+                      {"dream": {"max_iterations": 3}})
+    result = await dream.run()
+    assert result["iterations"] == 3
+    assert result["tool_calls"] == 3
+    assert result["report"] == "Final report."  # forced final call, tools off
+    assert provider.calls[-1]["kind"] == "chat"
+    assert provider.last_tools is None
+
+
+async def test_dream_cancel_before_run(campaign):
+    provider = ScriptedProvider([ChatResult(content="should never be called")])
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    dream.cancel()
+    result = await dream.run()
+    assert result["status"] == "cancelled"
+    assert provider.calls == []
+    assert campaign.db.turn_state == "idle"
+
+
+async def test_dream_provider_error_is_reported(campaign):
+    from app.providers.base import ProviderError
+    provider = ScriptedProvider([ProviderError("upstream exploded")])
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    result = await dream.run()
+    assert result["status"] == "error"
+    assert "upstream exploded" in result["error"]
+    assert campaign.db.turn_state == "idle"

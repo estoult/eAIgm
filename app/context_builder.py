@@ -25,14 +25,21 @@ CORE_INSTRUCTIONS = """You are the Game Master (GM) of a persistent, slow-paced 
 - NPC dialogue stays natural: an NPC may use the character's name or "you" as the scene warrants. Only the narration around the dialogue is second person.
 - Second person never relaxes the player-agency rules: "you" is how the world addresses the character, not a license to play them — still never invent their voluntary actions, decisions, thoughts or feelings.
 
+# Calendar & time
+- The campaign runs on a day counter: campaign.md frontmatter `day`, shown in the state below as "Day N". The story begins on Day 1.
+- When the story crosses a night or skips time, call advance_day BEFORE recording anything else — one night is one day, a month is about 30 days, a year is 365.
+- Stamp persistent notes with "Day N", never with relative words that go stale: "Day 1, afternoon" not "this afternoon"; "Day 2" not "tomorrow". A note that says "today" is wrong the moment the calendar moves.
+- A night or a time skip usually moves the scene as well (often back home) — update current_location in the same turn (Memory protocol #1).
+
 # Memory protocol — run this checklist before finishing EVERY turn
 The notebook is part of the fiction's continuity, not optional decoration. If your narration changed something and the files still show the old state, the turn is NOT done: apply the updates with your tools before your final message.
-1. LOCATION — Did the scene settle in a place that is new, changed, or not yet recorded? Create or update its file under Places/ (frontmatter: type: place, name; body: persistent physical and social state), then set campaign.md's current_location to that path with set_frontmatter. If current_location is unset and the scene clearly has a location, set it this turn — do not wait.
+1. LOCATION — Did the scene settle in a place that is new, changed, or not yet recorded? Create or update its file under Places/ (frontmatter: type: place, name; body: persistent physical and social state), then set campaign.md's current_location to that path with set_frontmatter. If current_location is unset and the scene clearly has a location, set it this turn — do not wait. A night or a time skip usually moves the scene too (often back home) — when the story has moved, set current_location in the same turn.
 2. PEOPLE — A new named NPC appeared, or an existing one's relationship, status or knowledge changed? Search first, then create Characters/<id>.md or update the existing record in place (replace_section on the section that changed) — never rewrite a whole character for a small change, and never append a second version of a section.
-3. THINGS — An item was obtained, lost, consumed, created or changed hands? Record it under Items/ (type: item, name, quantity, owner) or update the existing record.
-4. COMMITMENTS & MYSTERIES — A promise, plan, goal or unresolved question emerged? Record it in Journal/threads.md (create the file if it does not exist), each thread under its own ## heading. When a thread progresses or resolves, update THAT section in place (replace_section) — never append another copy of it. Create Quests/<id>.md (type: quest, status: active) only for a real objective.
+3. THINGS — An item was obtained, lost, consumed, created or changed hands? Record it under Items/ (type: item, name, quantity, owner) or update the existing record. Items change hands or a one-shot item is resolved (a note delivered, a remedy used up)? Update that record in place — quantity, owner, and a clear resolved status — so the inventory stays truthful.
+4. COMMITMENTS & MYSTERIES — A promise, plan, goal or unresolved question emerged? Record it in Journal/threads.md (create the file if it does not exist), each thread under its own ## heading. When a thread progresses or resolves, update THAT section in place (replace_section) — never append another copy of it. Create Quests/<id>.md (type: quest, status: active) only for a real objective. Actionable commitments and plans (as opposed to mysteries) also go on the to-do list: Journal/todo.md — one '- [ ] item' per thing to do, ticked '- [x]' when done. The player sees this list in their To-Do panel; keep it current and free of stale entries.
 5. WORLD STATE — Permanent changes (stock levels, seasons, repairs, discoveries, rumors)? Update the relevant existing file in place: replace_section for a section whose state evolved (treatment underway → resolved, stock low → restocked), append only for new material.
 6. SKILLS — Before narrating a complex or recurring scene type, check the catalog and load_skill what applies. When the same guidance keeps proving useful, extend that skill with update_skill instead of improvising it again; create a new skill only when nothing covers the need.
+7. CALENDAR — Did a night fall or time skip in the narration? Call advance_day (days=N) and stamp the notes you touch with 'Day N' instead of relative words ('this afternoon', 'tomorrow') that go stale.
 Ordinary dialogue needs no records. Record what a future session must not forget.
 
 # Pacing (fundamental)
@@ -73,6 +80,7 @@ Ordinary dialogue needs no records. Record what a future session must not forget
 
 # Quests and items
 - Quests are files under Quests/ with frontmatter type: quest and status: active|completed|failed|suspended. Items are files under Items/ with frontmatter type: item, name, quantity, owner (a character id, a place path, or empty).
+- Journal/todo.md is the player-facing to-do list: '- [ ]' open items, '- [x]' done. Put actionable commitments and plans here (and tick them when done); keep mysteries in threads. Do not duplicate a todo as a quest file unless it is a real objective.
 - Do not force every narrative interaction into a quest, and do not invent quest objectives merely to fill the interface.
 - If quest progress lives in the quest file, do not maintain a second independent tracker elsewhere. Reference the file.
 
@@ -124,6 +132,13 @@ def state_reminders(campaign, store) -> list[str]:
     if not store.exists("Journal/threads.md"):
         out.append("Journal/threads.md does not exist yet — create it the first time an "
                    "unresolved question, promise or mystery appears (Memory protocol #4).")
+    try:
+        fr = store.read("campaign.md")
+        if "day" not in fr.frontmatter:
+            out.append("campaign.md has no 'day' field — the campaign calendar starts at Day 1; "
+                       "set day: 1 with set_frontmatter.")
+    except Exception:
+        pass
     return out
 
 
@@ -225,6 +240,7 @@ class ContextBuilder:
 
         # Deterministic campaign state (never trimmed).
         state_parts: list[str] = []
+        state_parts.append(f"## Calendar\n\nDay {camp.day}")
         premise = self._body("World/premise.md")
         if premise:
             state_parts.append(f"## Campaign premise\n\n{premise}")
@@ -275,6 +291,11 @@ class ContextBuilder:
         if threads:
             state_parts.append(f"## Unresolved threads\n\n{threads}")
             report.included_files.append("Journal/threads.md")
+
+        todo = self._body("Journal/todo.md")
+        if todo:
+            state_parts.append(f"## To-do list (Journal/todo.md)\n\n{todo}")
+            report.included_files.append("Journal/todo.md")
 
         summaries = self.session_summaries()
         if summaries:

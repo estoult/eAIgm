@@ -41,14 +41,16 @@ MESSAGE_SEP_RE = re.compile(r"^\s*-{3,}\s*$", re.M)
 MEMORY_PASS_PROMPT = (
     "[system] Your narration for this turn is complete and has been recorded. "
     "Now run the end-of-turn memory check. Review the Memory protocol checklist "
-    "(LOCATION, PEOPLE, THINGS, COMMITMENTS & MYSTERIES, WORLD STATE, SKILLS) "
+    "(LOCATION, PEOPLE, THINGS, COMMITMENTS & MYSTERIES, WORLD STATE, SKILLS, CALENDAR) "
     "against everything that just happened in your narration. If any memory file "
     "should change — a place visited or altered, an NPC introduced or changed, an "
-    "item gained, lost or created, a promise or mystery opened, stock or world "
-    "state changed — apply the updates now with your tools: replace_section for "
-    "sections whose state evolved, append only for genuinely new material — never "
-    "re-append content that already exists. If and only if nothing in the persistent "
-    "world state changed, reply with exactly: NONE"
+    "item gained, lost, resolved or changed hands, a promise or mystery opened, a "
+    "to-do added or ticked, stock or world state changed — apply the updates now "
+    "with your tools: replace_section for sections whose state evolved, append only "
+    "for genuinely new material — never re-append content that already exists. If the "
+    "story crossed a night or skipped time, call advance_day and stamp the notes you "
+    "touch with 'Day N' instead of relative words that go stale. If and only if "
+    "nothing in the persistent world state changed, reply with exactly: NONE"
 )
 
 
