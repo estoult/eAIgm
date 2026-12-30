@@ -132,6 +132,13 @@ def test_threads_included(campaign):
     assert "Who sealed the letter?" in messages[0]["content"]
 
 
+def test_narration_voice_second_person():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "# Narration voice" in CORE_INSTRUCTIONS
+    assert "second person" in CORE_INSTRUCTIONS
+    assert "by name or in the third person" in CORE_INSTRUCTIONS
+
+
 def test_memory_protocol_present(campaign):
     messages, _ = build(campaign)
     system = messages[0]["content"]
