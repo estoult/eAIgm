@@ -96,10 +96,24 @@ class TurnEngine:
 
     # ---------------------------------------------------------------------- run
 
-    async def run(self, player_text: str, emit: Emit = None) -> dict:
+    async def run(self, player_text: str | None = None, emit: Emit = None,
+                  player_msg_id: int | None = None) -> dict:
+        """Run one GM turn.
+
+        player_text: a new player message — stored, then answered.
+        player_msg_id: retry an existing player message (e.g. after an
+            interrupted or failed turn) — answered again, never stored twice.
+        """
         db = self.campaign.db
         if db.turn_state != "idle":
             raise TurnBusy(db.turn_state)
+        if player_msg_id is not None:
+            row = db.get_message(player_msg_id)
+            if row is None or row.get("role") != "player":
+                raise ValueError("player_msg_id does not reference a player message")
+            player_text = row["content"]
+        if not (player_text or "").strip():
+            raise ValueError("Message text is required")
         self._cancel.clear()
 
         status = "complete"
@@ -111,7 +125,8 @@ class TurnEngine:
 
         try:
             db.set_turn_state("generating")
-            player_msg_id = db.add_message("player", "narrative", player_text)
+            if player_msg_id is None:
+                player_msg_id = db.add_message("player", "narrative", player_text)
             turn_id = db.create_turn(model=getattr(self.provider, "model", ""),
                                      player_message_id=player_msg_id)
             await _safe_emit(emit, {"event": "status",
@@ -368,6 +383,31 @@ class TurnEngine:
                     "tool_calls": tool_calls_total, "iterations": iterations,
                     "tokens_in": tokens_in, "tokens_out": tokens_out}
 
+        except asyncio.CancelledError:
+            # Client disconnected or the server is shutting down mid-turn:
+            # record the turn so it never stays 'running' (which would leave
+            # the player message dangling with no explanation), then propagate.
+            if turn_id is not None:
+                try:
+                    db.finish_turn(turn_id, "cancelled",
+                                   error="Turn cancelled (client disconnected)")
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:
+            # Unexpected failure (anything that is not a ProviderError): clean
+            # up the turn row and leave a system message so the transcript
+            # explains what happened, then propagate to the stream runner.
+            error = f"Turn failed: {type(exc).__name__}: {exc}"
+            try:
+                if turn_id is not None:
+                    db.add_message("system", "error", error, turn_id)
+                    db.finish_turn(turn_id, "error", error=error,
+                                   tokens_in=tokens_in, tokens_out=tokens_out,
+                                   tool_calls=tool_calls_total, iterations=iterations)
+            except Exception:
+                pass
+            raise
         finally:
             db.set_turn_state("idle")
             self._cancel.clear()

@@ -256,14 +256,8 @@ def get_messages(request: Request, slug: str, after: int = 0, limit: int | None 
 
 # ---------------------------------------------------------------------- turns
 
-@app.post("/api/campaigns/{slug}/turns")
-async def start_turn(request: Request, slug: str, body: dict):
-    text = (body.get("text") or "").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="Message text is required")
-    if len(text) > MAX_TURN_TEXT:
-        raise HTTPException(status_code=400, detail=f"Message too long (max {MAX_TURN_TEXT} chars)")
-
+def _turn_stream_response(request: Request, slug: str, run_kwargs: dict) -> StreamingResponse:
+    """Shared SSE plumbing for /turns and /turns/retry."""
     campaign = open_campaign(request, slug)  # stays open for the whole stream
     if campaign.db.turn_state != "idle":
         state = campaign.db.turn_state
@@ -289,7 +283,7 @@ async def start_turn(request: Request, slug: str, body: dict):
 
         async def runner() -> None:
             try:
-                result = await engine.run(text, emit=emit)
+                result = await engine.run(**run_kwargs, emit=emit)
                 await queue.put({"event": "done", "data": result})
             except TurnBusy as exc:
                 await queue.put({"event": "error", "data": {"message": str(exc)}})
@@ -321,6 +315,41 @@ async def start_turn(request: Request, slug: str, body: dict):
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
                  "Connection": "keep-alive"},
     )
+
+
+@app.post("/api/campaigns/{slug}/turns")
+async def start_turn(request: Request, slug: str, body: dict):
+    text = (body.get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message text is required")
+    if len(text) > MAX_TURN_TEXT:
+        raise HTTPException(status_code=400, detail=f"Message too long (max {MAX_TURN_TEXT} chars)")
+    return _turn_stream_response(request, slug, {"player_text": text})
+
+
+@app.post("/api/campaigns/{slug}/turns/retry")
+async def retry_turn(request: Request, slug: str, body: dict):
+    """Re-run the last player message after an interrupted or failed turn."""
+    with campaign_scope(request, slug) as campaign:
+        if campaign.db.turn_state != "idle":
+            raise HTTPException(status_code=409, detail={
+                "error": "turn_active", "state": campaign.db.turn_state})
+        last_id = campaign.db.last_message_id()
+        message_id = body.get("message_id") or last_id
+        try:
+            message_id = int(message_id)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="message_id must be an integer")
+        message = campaign.db.get_message(message_id)
+        if message is None:
+            raise HTTPException(status_code=404, detail="No such message to retry")
+        if message["role"] != "player":
+            raise HTTPException(status_code=409, detail=(
+                "The last message is not from the player — nothing to retry"))
+        if message["id"] != last_id:
+            raise HTTPException(status_code=409, detail=(
+                "Only the last message can be retried"))
+    return _turn_stream_response(request, slug, {"player_msg_id": message_id})
 
 
 @app.post("/api/campaigns/{slug}/cancel")

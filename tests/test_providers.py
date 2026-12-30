@@ -175,6 +175,26 @@ async def test_stream_falls_back_when_unsupported():
     assert deltas == ["non-streamed"]
 
 
+async def test_stream_wraps_midflight_failure_as_provider_error():
+    class StallingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+            raise httpx.ReadTimeout("inference stalled")
+
+        async def aclose(self):
+            pass
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=StallingStream())
+
+    p = make_provider(handler)
+    with pytest.raises(ProviderError) as exc:
+        await p.stream_chat([{"role": "user", "content": "hi"}])
+    assert exc.value.transient is True
+    assert "stream interrupted" in str(exc.value)
+
+
 # ---------------------------------------------------------------- test_connection()
 
 async def test_connection_test_reports_models():

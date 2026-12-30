@@ -1,7 +1,7 @@
 /* An Evolving AI Game Master — frontend application logic.
    Vanilla JS, no build step. Talks to the local FastAPI backend via js/api.js. */
 
-import { api, streamTurn } from "./api.js";
+import { api, streamTurn, retryTurn } from "./api.js";
 
 /* ============================== state ============================== */
 
@@ -547,7 +547,29 @@ function renderTranscript() {
     return;
   }
   for (const m of S.messages) t.append(messageNode(m));
+  appendTrailingNotice(t);
   scrollTranscript(true);
+}
+
+/* A player message with no reply means its turn was interrupted (app restart,
+   page closed mid-turn) or failed. Flag it in red and offer a retry. */
+function appendTrailingNotice(t) {
+  if (S.busy || !S.messages.length) return;
+  const last = S.messages[S.messages.length - 1];
+  if (!last || last.role !== "player") return;
+  const state = S.campState ? S.campState.turn_state : "idle";
+  if (state !== "idle") return; // a turn is active — not dangling
+  const node = t.lastElementChild;
+  if (node && node.classList && node.classList.contains("player")) {
+    node.classList.add("failed");
+  }
+  t.append(el("div", { class: "turn-failed" },
+    el("div", { class: "tf-icon", text: "⚠" }),
+    el("div", { class: "tf-body" },
+      el("div", { class: "tf-title", text: "This message didn't get a reply." }),
+      el("div", { class: "tf-hint", text: "The turn was interrupted (app restart, page closed) or failed. Your message is saved — retry it whenever you're ready." }),
+      el("button", { class: "primary-btn small", text: "Retry", onclick: retryLastTurn })),
+  ));
 }
 
 function renderTranscriptEmpty(text) {
@@ -612,6 +634,32 @@ function toolLine(name, ok, detail) {
   scrollTranscript();
 }
 
+function turnStreamHandlers() {
+  return {
+    onDelta: appendStreamingDelta,
+    onEvent: (event, data) => {
+      if (event === "status") {
+        const labels = {
+          generating: "The GM is narrating…",
+          applying_changes: "Applying campaign memory changes…",
+          error_recovery: "Transient error — retrying…",
+        };
+        showTurnStatus(labels[data.state] || "");
+      } else if (event === "message") {
+        endStreamMessage();
+        S.messages.push(data);
+        $("#transcript").append(messageNode(data));
+        scrollTranscript();
+      } else if (event === "tool") {
+        toolLine(data.name, data.ok, data.detail);
+      } else if (event === "error") {
+        showTurnStatus(data.message, "error");
+      }
+    },
+    onError: (message) => showTurnStatus(message, "error"),
+  };
+}
+
 async function sendTurn() {
   const input = $("#playerInput");
   const text = input.value.trim();
@@ -626,29 +674,7 @@ async function sendTurn() {
 
   let doneResult = null;
   try {
-    doneResult = await streamTurn(S.slug, text, {
-      onDelta: appendStreamingDelta,
-      onEvent: (event, data) => {
-        if (event === "status") {
-          const labels = {
-            generating: "The GM is narrating…",
-            applying_changes: "Applying campaign memory changes…",
-            error_recovery: "Transient error — retrying…",
-          };
-          showTurnStatus(labels[data.state] || "");
-        } else if (event === "message") {
-          endStreamMessage();
-          S.messages.push(data);
-          $("#transcript").append(messageNode(data));
-          scrollTranscript();
-        } else if (event === "tool") {
-          toolLine(data.name, data.ok, data.detail);
-        } else if (event === "error") {
-          showTurnStatus(data.message, "error");
-        }
-      },
-      onError: (message) => showTurnStatus(message, "error"),
-    });
+    doneResult = await streamTurn(S.slug, text, turnStreamHandlers());
   } catch (err) {
     showTurnStatus(err.message, "error");
     toast(err.message, "error");
@@ -661,8 +687,40 @@ async function sendTurn() {
       renderGmChanges(doneResult.turn_id);
       if (doneResult.status === "cancelled") toast("Turn cancelled.", "info");
     }
-    if (!S.settings || !S.settings.llm.base_url || !S.settings.llm.model) {
-      // helpful nudge after the first failed turn
+  }
+}
+
+/* Re-run the dangling last player message (interrupted or failed turn). */
+async function retryLastTurn() {
+  if (S.busy || !S.slug) return;
+  let last = null;
+  for (let i = S.messages.length - 1; i >= 0; i--) {
+    if (S.messages[i].role === "player") { last = S.messages[i]; break; }
+  }
+  if (!last) return;
+  if (!last.id || last.id < 0) {
+    return toast("That message isn't saved yet — refresh the page and retry.", "error");
+  }
+  document.querySelectorAll(".turn-failed").forEach((n) => n.remove());
+  document.querySelectorAll(".msg.player.failed")
+    .forEach((n) => n.classList.remove("failed"));
+
+  setBusy(true);
+  showTurnStatus("Retrying your last message…");
+  let doneResult = null;
+  try {
+    doneResult = await retryTurn(S.slug, last.id, turnStreamHandlers());
+  } catch (err) {
+    showTurnStatus(err.message, "error");
+    toast(err.message, "error");
+  } finally {
+    endStreamMessage();
+    setBusy(false);
+    showTurnStatus("");
+    await refreshAll();
+    if (doneResult && doneResult.turn_id) {
+      renderGmChanges(doneResult.turn_id);
+      if (doneResult.status === "cancelled") toast("Turn cancelled.", "info");
     }
   }
 }

@@ -269,6 +269,52 @@ def test_cancel_without_active_turn(client, slug):
     assert r.json()["ok"] is False
 
 
+def test_retry_reruns_dangling_player_message(client, slug, monkeypatch):
+    # simulate the trailing state: a player message whose turn was interrupted
+    campaign = CampaignService().open(slug)
+    mid = campaign.db.add_message("player", "narrative", "I ring the bell again.")
+    tid = campaign.db.create_turn(model="test-gm", player_message_id=mid)
+    campaign.db.finish_turn(tid, "interrupted",
+                            error="Turn interrupted (application restart)")
+    campaign.db.set_turn_state("idle")
+    campaign.close()
+
+    provider = ScriptedProvider([ChatResult(content="The bell answers you."),
+                                 ChatResult(content="NONE")])  # 2nd = memory pass
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
+    monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
+
+    with client.stream("POST", f"/api/campaigns/{slug}/turns/retry", json={}) as r:
+        assert r.status_code == 200
+        body = r.read().decode()
+    assert "event: done" in body
+
+    msgs = client.get(f"/api/campaigns/{slug}/messages").json()["messages"]
+    assert [m["role"] for m in msgs] == ["player", "gm"]  # not duplicated
+    assert msgs[-1]["content"] == "The bell answers you."
+
+    campaign = CampaignService().open(slug)
+    turns = campaign.db.conn.execute("SELECT * FROM turns ORDER BY id").fetchall()
+    assert [t["status"] for t in turns] == ["interrupted", "complete"]
+    assert turns[1]["player_message_id"] == mid
+    campaign.close()
+
+
+def test_retry_without_messages_is_404(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/turns/retry", json={})
+    assert r.status_code == 404
+
+
+def test_retry_rejected_while_busy(client, slug):
+    set_turn_state(slug, "generating")
+    try:
+        r = client.post(f"/api/campaigns/{slug}/turns/retry", json={})
+        assert r.status_code == 409
+        assert r.json()["detail"]["error"] == "turn_active"
+    finally:
+        set_turn_state(slug, "idle")
+
+
 # ------------------------------------------------------------ export/import
 
 def test_export_import_roundtrip(client, slug):

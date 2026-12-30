@@ -238,6 +238,11 @@ class CampaignDB:
         row = self.conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM messages").fetchone()
         return int(row["m"])
 
+    def get_message(self, message_id: int):
+        row = self.conn.execute("SELECT * FROM messages WHERE id=?",
+                                (message_id,)).fetchone()
+        return dict(row) if row else None
+
     def message_count_since(self, message_id: int) -> int:
         row = self.conn.execute("SELECT COUNT(*) AS c FROM messages WHERE id > ?", (message_id,)).fetchone()
         return int(row["c"])

@@ -80,15 +80,15 @@ export const api = {
 };
 
 /**
- * POST a player turn and consume the SSE stream.
- * handlers: { onDelta(text), onEvent(name, data), onDone(result), onError(message) }
+ * POST a JSON body to an SSE endpoint and consume the stream.
+ * handlers: { onDelta(text), onEvent(name, data), onError(message) }
  * Resolves with the `done` result, or throws on transport/turn errors.
  */
-export async function streamTurn(slug, text, handlers = {}) {
-  const res = await fetch(`/api/campaigns/${enc(slug)}/turns`, {
+async function _streamPost(url, body, handlers = {}) {
+  const res = await fetch(url, {
     method: "POST",
     headers: JSON_HEADERS,
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw await parseError(res);
 
@@ -131,4 +131,15 @@ export async function streamTurn(slug, text, handlers = {}) {
     throw new Error(doneResult.error || "The GM turn failed.");
   }
   return doneResult;
+}
+
+/** POST a new player turn and stream the GM's reply. */
+export async function streamTurn(slug, text, handlers = {}) {
+  return _streamPost(`/api/campaigns/${enc(slug)}/turns`, { text }, handlers);
+}
+
+/** Re-run the dangling last player message (interrupted/failed turn) and stream. */
+export async function retryTurn(slug, messageId, handlers = {}) {
+  return _streamPost(`/api/campaigns/${enc(slug)}/turns/retry`,
+                     { message_id: messageId }, handlers);
 }

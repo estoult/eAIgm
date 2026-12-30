@@ -1,6 +1,8 @@
 """Turn orchestration tests with scripted providers (no network)."""
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 
 import pytest
@@ -32,6 +34,60 @@ def test_split_messages_on_hr():
     assert split_messages("Just one.") == ["Just one."]
     assert split_messages("---\n\n---") == []
     assert split_messages("a\n---\nb\n---\nc") == ["a", "b", "c"]
+
+
+# ------------------------------------------------- failure & cancellation hygiene
+
+async def test_unexpected_error_finishes_turn(campaign):
+    """A non-ProviderError crash must not leave the turn row 'running'."""
+    class ExplodingProvider(ScriptedProvider):
+        async def stream_chat(self, messages, **kw):
+            raise RuntimeError("boom")
+
+    eng = TurnEngine(campaign, make_cfg(), ExplodingProvider([]), None)
+    with pytest.raises(RuntimeError):
+        await eng.run("I ring the bell.")
+    turns = campaign.db.conn.execute("SELECT * FROM turns").fetchall()
+    assert len(turns) == 1
+    assert turns[0]["status"] == "error"
+    assert "boom" in (turns[0]["error"] or "")
+    msgs = campaign.db.messages()
+    assert any(m["role"] == "system" and m["kind"] == "error" for m in msgs)
+    assert campaign.db.turn_state == "idle"
+
+
+async def test_cancelled_task_marks_turn_cancelled(campaign):
+    """Client disconnect mid-turn: the turn is recorded as cancelled, not stuck."""
+    class HangingProvider(ScriptedProvider):
+        async def stream_chat(self, messages, **kw):
+            await asyncio.Event().wait()  # never returns
+
+    eng = TurnEngine(campaign, make_cfg(), HangingProvider([]), None)
+    task = asyncio.create_task(eng.run("I ring the bell."))
+    await asyncio.sleep(0.05)  # let the turn reach the provider call
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    turns = campaign.db.conn.execute("SELECT * FROM turns").fetchall()
+    assert turns[0]["status"] == "cancelled"
+    assert campaign.db.turn_state == "idle"
+
+
+async def test_retry_runs_existing_player_message(campaign):
+    """player_msg_id re-answers a stored message without duplicating it."""
+    mid = campaign.db.add_message("player", "narrative", "I ring the bell again.")
+    old_turn = campaign.db.create_turn(model="x", player_message_id=mid)
+    campaign.db.finish_turn(old_turn, "interrupted", error="crash")
+    eng = engine(campaign, [ChatResult(content="The bell answers."),
+                            ChatResult(content="NONE")])  # 2nd = memory pass
+    result = await eng.run(player_msg_id=mid)
+    assert result["status"] == "complete"
+    msgs = campaign.db.messages()
+    assert [m["role"] for m in msgs] == ["player", "gm"]
+    assert result["turn_id"] != old_turn
+    turns = campaign.db.conn.execute("SELECT * FROM turns ORDER BY id").fetchall()
+    assert [t["status"] for t in turns] == ["interrupted", "complete"]
+    assert turns[1]["player_message_id"] == mid
 
 
 # ---------------------------------------------------------------- happy paths
