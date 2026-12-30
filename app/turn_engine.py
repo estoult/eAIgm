@@ -45,9 +45,10 @@ MEMORY_PASS_PROMPT = (
     "against everything that just happened in your narration. If any memory file "
     "should change — a place visited or altered, an NPC introduced or changed, an "
     "item gained, lost or created, a promise or mystery opened, stock or world "
-    "state changed — apply the updates now with your tools, using targeted edits "
-    "only. If and only if nothing in the persistent world state changed, reply "
-    "with exactly: NONE"
+    "state changed — apply the updates now with your tools: replace_section for "
+    "sections whose state evolved, append only for genuinely new material — never "
+    "re-append content that already exists. If and only if nothing in the persistent "
+    "world state changed, reply with exactly: NONE"
 )
 
 

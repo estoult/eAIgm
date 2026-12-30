@@ -81,6 +81,78 @@ def _as_bool(args: dict, key: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Append duplication guard
+# ---------------------------------------------------------------------------
+# The GM model drifts into re-appending sections it already wrote (append is
+# the path of least resistance: no heading lookup needed). These checks turn
+# that drift into a corrective tool error naming the mode to use instead, so
+# the model self-corrects within the same turn.
+
+_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+
+
+def _norm_line(line: str) -> str:
+    return re.sub(r"\s+", " ", line).strip().casefold()
+
+
+def _headings(text: str) -> list[str]:
+    out = []
+    for line in text.splitlines():
+        m = _HEADING_RE.match(line)
+        if m and m.group(2).strip():
+            out.append(m.group(2).strip())
+    return out
+
+
+def _check_append_duplicates(existing: str, addition: str, path: str) -> None:
+    """Raise ToolError when *addition* would duplicate content already in *path*."""
+    addition = addition or ""
+    if not addition.strip():
+        return
+
+    # 1. heading collisions: exact, or variant prefixes ("X — current", "X (continued)")
+    existing_heads: dict[str, str] = {}
+    for h in _headings(existing):
+        existing_heads.setdefault(_norm_line(h), h)
+    for h in _headings(addition):
+        nh = _norm_line(h)
+        if nh in existing_heads:
+            raise ToolError(
+                f"Append rejected: the heading '{h}' already exists in {path}. "
+                f"Re-appending a section duplicates it — use mode='replace_section' "
+                f"with section_heading='{existing_heads[nh]}' to update it in place.")
+        for ehn, eh in existing_heads.items():
+            if len(ehn) >= 20 and len(nh) >= 20 and (nh.startswith(ehn) or ehn.startswith(nh)):
+                raise ToolError(
+                    f"Append rejected: heading '{h}' is a variant of the existing heading "
+                    f"'{eh}' in {path}. Never add near-duplicate sections ('— current', "
+                    f"'(continued)', '(ANSWERED)') — update '{eh}' in place with "
+                    f"mode='replace_section'.")
+
+    # 2. the exact same block is already present in the file
+    ex_blob = re.sub(r"\s+", " ", existing)
+    add_blob = re.sub(r"\s+", " ", addition).strip()
+    if len(add_blob) >= 80 and add_blob in ex_blob:
+        raise ToolError(
+            f"Append rejected: this exact content already appears in {path}. "
+            f"Use mode='replace_section' to update it, or append only new material.")
+
+    # 3. line overlap: at least half of the substantive lines already exist
+    ex_lines = {_norm_line(l) for l in existing.splitlines()}
+    ex_lines = {l for l in ex_lines if len(l) >= 40}
+    new_lines = [_norm_line(l) for l in addition.splitlines()]
+    new_lines = [l for l in new_lines if len(l) >= 40]
+    if new_lines:
+        matches = sum(1 for l in new_lines if l in ex_lines)
+        if matches >= 2 and matches / len(new_lines) >= 0.5:
+            raise ToolError(
+                f"Append rejected: {matches} of {len(new_lines)} substantive lines already "
+                f"appear in {path} — this is a re-append of existing content and would "
+                f"duplicate it. Use mode='replace_section' for the section this belongs to, "
+                f"or append only genuinely new material.")
+
+
+# ---------------------------------------------------------------------------
 # Tool schemas (OpenAI function-calling format)
 # ---------------------------------------------------------------------------
 
@@ -116,7 +188,7 @@ TOOLS: list[dict] = [
         }, "required": ["path", "content"]}}},
     {"type": "function", "function": {
         "name": "update_memory_file",
-        "description": "Update a memory file. Modes: 'replace' (full new content — only when a rewrite is truly needed), 'append' (add text at the end), 'replace_section' (replace the body under a heading; the heading itself is kept). Prefer targeted modes so unrelated history survives. Pass expected_hash from your last read to detect concurrent edits.",
+        "description": "Update a memory file. Modes: 'replace' (full new content — only when a rewrite is truly needed), 'append' (add genuinely NEW material at the end; appends repeating existing headings or lines are rejected), 'replace_section' (update an existing section in place — the mode for evolving state; the heading itself is kept). Prefer targeted modes so unrelated history survives. Pass expected_hash from your last read to detect concurrent edits.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string"},
             "content": {"type": "string"},
@@ -322,6 +394,8 @@ class ToolExecutor:
         mode = (args.get("mode") or "replace").strip().lower()
         expected = args.get("expected_hash")
         if mode == "append":
+            current = self.store.read(path)
+            _check_append_duplicates(current.content, content, path)
             fr = self.store.append(path, content, author="gm",
                                    expected_hash=expected, turn_id=self.turn_id)
         elif mode == "replace_section":

@@ -141,6 +141,63 @@ async def test_update_append_mode(executor, campaign):
     assert "# Events" in body
 
 
+# ------------------------------------------------------- append duplication guard
+
+async def test_append_rejected_on_existing_heading(executor, campaign):
+    campaign.store.create("Characters/pip.md",
+                          "# Pip\n\n## Open questions\n\n- What is she saving for?\n")
+    result, ok = await call(executor, "update_memory_file", path="Characters/pip.md",
+                            content="## Open questions\n\n- What is she saving for? Updated.\n",
+                            mode="append")
+    assert not ok
+    assert "replace_section" in result
+    # the file is untouched
+    assert campaign.store.read("Characters/pip.md").content.count("## Open questions") == 1
+
+
+async def test_append_rejected_on_variant_heading(executor, campaign):
+    campaign.store.create("Characters/pip.md",
+                          "# Pip\n\n## Open questions about Pip (unconfirmed)\n\n"
+                          "- What she is saving for (dodged the question).\n")
+    result, ok = await call(executor, "update_memory_file", path="Characters/pip.md",
+                            content="## Open questions about Pip (unconfirmed) — current\n",
+                            mode="append")
+    assert not ok
+    assert "variant" in result
+
+
+async def test_append_rejected_on_repeated_lines(executor, campaign):
+    old = ("- The herbalist's delivery arrived and was accepted: chamomile counted in.\n"
+           "- The unlisted oiled-cloth bundle is NOT stock — a private delivery.\n")
+    campaign.store.create("Journal/threads.md", "# Threads\n\n" + old)
+    result, ok = await call(executor, "update_memory_file", path="Journal/threads.md",
+                            content=old + "- A genuinely new thread appeared at dusk.\n",
+                            mode="append")
+    assert not ok
+    assert "already appear" in result
+
+
+async def test_append_new_material_allowed(executor, campaign):
+    campaign.store.create("Characters/baker.md",
+                          "# Baker\n\n## First visit\n\nShe bought bread.\n")
+    result, ok = await call(executor, "update_memory_file", path="Characters/baker.md",
+                            content="## Second visit\n\nShe returned with a stranger in a grey cloak.\n",
+                            mode="append")
+    assert ok
+    body = campaign.store.read("Characters/baker.md").body
+    assert "First visit" in body and "Second visit" in body
+
+
+async def test_append_minor_overlap_allowed(executor, campaign):
+    campaign.store.create("Journal/threads.md",
+                          "# Threads\n\n- The crystallized honey is deliberately left alone for now — no rush.\n")
+    result, ok = await call(executor, "update_memory_file", path="Journal/threads.md",
+                            content=("- The poplar bud tincture is remade and done: the new batch is strained and bottled.\n"
+                                     "- The shop is open: doors unlocked, the morning trade under way.\n"),
+                            mode="append")
+    assert ok
+
+
 async def test_update_replace_section(executor, campaign):
     campaign.store.create("Characters/baker.md",
                           "# Baker\n\n## Description\n\nOld.\n\n## Secrets\n\nKnows the roads.\n")
