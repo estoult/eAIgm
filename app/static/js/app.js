@@ -557,6 +557,7 @@ function appendTrailingNotice(t) {
   if (S.busy || !S.messages.length) return;
   const last = S.messages[S.messages.length - 1];
   if (!last || last.role !== "player") return;
+  if (!last.id || last.id < 0) return; // optimistic echo — not confirmed by the server yet
   const state = S.campState ? S.campState.turn_state : "idle";
   if (state !== "idle") return; // a turn is active — not dangling
   const node = t.lastElementChild;
@@ -667,9 +668,11 @@ async function sendTurn() {
   if (!S.slug) return toast("Create or select a campaign first", "error");
 
   input.value = "";
+  setBusy(true);  // busy BEFORE the optimistic render: the trailing-notice
+                  // guard keys off S.busy, so the "didn't get a reply"
+                  // banner can never flash while the turn is starting
   S.messages.push({ role: "player", kind: "narrative", content: text, id: -Date.now() });
   renderTranscript();
-  setBusy(true);
   showTurnStatus("The GM is considering your action…");
 
   let doneResult = null;
