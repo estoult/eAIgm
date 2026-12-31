@@ -248,3 +248,8 @@ def test_protocol_covers_file_size_rule():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "FILE SIZE" in CORE_INSTRUCTIONS
     assert "sanitize" in CORE_INSTRUCTIONS.lower()
+
+
+def test_protocol_forbids_renarration():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "Never re-narrate" in CORE_INSTRUCTIONS

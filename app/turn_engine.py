@@ -66,6 +66,38 @@ def split_messages(content: str) -> list[str]:
     return [p.strip() for p in parts if p and p.strip()]
 
 
+DUP_JACCARD = 0.6       # word-set overlap that counts as "same scene, re-narrated"
+DUP_MIN_CHARS = 200     # short beats naturally share words — exempt from the guard
+
+
+def _word_set(text: str) -> set:
+    return set(re.sub(r"[^a-z0-9 ]", " ", text.lower()).split())
+
+
+def is_near_duplicate(candidate: str, recorded: list) -> bool:
+    """True when `candidate` re-narrates a GM message already recorded this turn.
+
+    The model sometimes writes a beat alongside a tool call (persisted and
+    shown to the player), then re-narrates the same scene as its final message.
+    Paraphrased rewrites of one scene share ~80% of their vocabulary (word-set
+    Jaccard); genuinely different narration stays far below (~10%). Short
+    messages are exempt — brief beats naturally reuse words.
+    """
+    if len(candidate) < DUP_MIN_CHARS:
+        return False
+    cand = _word_set(candidate)
+    if not cand:
+        return False
+    for prev in recorded:
+        if len(prev) < DUP_MIN_CHARS:
+            continue
+        other = _word_set(prev)
+        union = len(cand | other)
+        if union and len(cand & other) / union >= DUP_JACCARD:
+            return True
+    return False
+
+
 async def _safe_emit(emit: Emit, event: dict) -> None:
     if emit is None:
         return
@@ -144,6 +176,7 @@ class TurnEngine:
             repeat_counts: dict[str, int] = {}
             strikes = 0
             seq = 0
+            recorded_gm_parts: list[str] = []  # GM messages persisted this turn (re-narration guard)
 
             while True:
                 if self._cancel.is_set():
@@ -222,11 +255,15 @@ class TurnEngine:
                     final_content = result.content
                     break
 
-                # Content accompanying tool calls is narration too — persist it.
+                # Content accompanying tool calls is narration too — persist it
+                # (unless it re-narrates a beat already recorded this turn).
                 if result.content.strip():
                     for part in split_messages(result.content):
+                        if is_near_duplicate(part, recorded_gm_parts):
+                            continue
                         mid = db.add_message("gm", "narrative", part, turn_id)
                         messages_written += 1
+                        recorded_gm_parts.append(part)
                         await _safe_emit(emit, {"event": "message",
                                                 "data": {"id": mid, "role": "gm",
                                                          "kind": "narrative", "content": part}})
@@ -340,8 +377,11 @@ class TurnEngine:
 
             if status == "complete" and final_content:
                 for part in split_messages(final_content):
+                    if is_near_duplicate(part, recorded_gm_parts):
+                        continue  # re-narrated an earlier beat — keep the transcript clean
                     mid = db.add_message("gm", "narrative", part, turn_id)
                     messages_written += 1
+                    recorded_gm_parts.append(part)
                     await _safe_emit(emit, {"event": "message",
                                             "data": {"id": mid, "role": "gm",
                                                      "kind": "narrative", "content": part}})

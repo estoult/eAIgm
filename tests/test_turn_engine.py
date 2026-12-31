@@ -448,3 +448,59 @@ async def test_interrupted_turn_recovery_on_open(campaign, service):
     assert all(t["status"] in ("complete", "interrupted", "error", "cancelled") for t in turns)
     assert [m["content"] for m in reopened.db.messages()] == ["before the crash"]
     reopened.close()
+
+
+# ------------------------------------------------------------- re-narration guard
+
+DUP_MID = ("You keep one eye on the street while you work the counter, listening to the shop settle "
+           "into its morning rhythm. Beyond the glass, Millbrook stirs: a cart rattles loose cobbles, "
+           "the bakery chimney breathes its first warm breath, and a gull argues with a fisherman's "
+           "crate on the quay. The bell above the door has not rung yet.")
+DUP_FINAL = ("You keep one eye on the street as the morning wears on, listening to the shop settle into "
+             "its rhythm. Beyond the glass, Millbrook stirs: a cart rattles over cobbles, the bakery "
+             "chimney breathes its first warm breath, and a gull argues with a fisherman's crate. "
+             "The bell above the door has not rung yet, and nobody has come in.")
+FINAL_DIFFERENT = ("The baker looks up from the counter, wraps the loaf in paper with brisk efficiency, "
+                   "and sends you on your way with a quiet warning about strangers on the road.")
+
+
+def test_is_near_duplicate_thresholds():
+    from app.turn_engine import is_near_duplicate
+    assert is_near_duplicate(DUP_FINAL, [DUP_MID])          # paraphrase of the same scene
+    assert not is_near_duplicate(FINAL_DIFFERENT, [DUP_MID])  # genuinely new narration
+    assert not is_near_duplicate(FINAL_DIFFERENT, [])
+    # short beats are exempt — brief messages naturally share words
+    assert not is_near_duplicate("The door chimes softly again. Nobody yet.",
+                                 ["The door chimes softly. Nobody yet."])
+
+
+async def test_final_renarration_of_midturn_beat_is_not_persisted(campaign):
+    """A model that re-narrates a beat it already wrote (alongside a tool call)
+    must not land the same scene in the transcript a second time."""
+    tc = ToolCall(id="c1", name="read_memory_file",
+                  arguments=json.dumps({"path": "World/premise.md"}))
+    provider = ScriptedProvider([ChatResult(content=DUP_MID, tool_calls=[tc]),
+                                 ChatResult(content=DUP_FINAL)])
+    eng = engine(campaign, [], provider=provider)
+    events = EventCollector()
+    result = await eng.run("I wait at the counter.", emit=events)
+    assert result["status"] == "complete"
+    gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert [m["content"] for m in gm] == [DUP_MID]
+    assert result["messages_written"] == 1
+    assert not any(e["event"] == "message" and e["data"]["content"] == DUP_FINAL
+                   for e in events.events)
+
+
+async def test_legitimate_final_after_tool_beat_is_persisted(campaign):
+    """Genuinely new final narration after a tool step is kept."""
+    tc = ToolCall(id="c1", name="read_memory_file",
+                  arguments=json.dumps({"path": "World/premise.md"}))
+    provider = ScriptedProvider([ChatResult(content=DUP_MID, tool_calls=[tc]),
+                                 ChatResult(content=FINAL_DIFFERENT)])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I ask about the road.")
+    assert result["status"] == "complete"
+    gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert [m["content"] for m in gm] == [DUP_MID, FINAL_DIFFERENT]
+    assert result["messages_written"] == 2
