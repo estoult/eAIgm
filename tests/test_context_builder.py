@@ -261,24 +261,11 @@ def test_protocol_has_story_momentum_section():
     assert "The world does not wait for the player" in CORE_INSTRUCTIONS
 
 
-def test_state_reminder_new_place_file_without_location_update(campaign):
-    """A place file created while current_location points elsewhere = the
-    story probably moved (diagnosed from a live save: guild.md created,
-    current_location still on the apothecary). Deterministic nudge."""
-    from app.context_builder import state_reminders
-    campaign.store.create("Places/apothecary.md", "# Shop\n",
-                          frontmatter={"type": "place", "name": "Shop"})
-    campaign.set_current_location("Places/apothecary.md")
-    campaign.store.create("Places/guild.md", "# Guild\n",
-                          frontmatter={"type": "place", "name": "Guild"})
-    reminders = state_reminders(campaign, campaign.store)
-    assert any("Places/guild.md" in r and "current_location" in r for r in reminders)
-
-
-def test_state_reminder_silent_when_location_is_latest_place(campaign):
-    from app.context_builder import state_reminders
-    campaign.store.create("Places/guild.md", "# Guild\n",
-                          frontmatter={"type": "place", "name": "Guild"})
-    campaign.set_current_location("Places/guild.md")
-    reminders = state_reminders(campaign, campaign.store)
-    assert not any("was created but current_location" in r for r in reminders)
+def test_protocol_location_rule_covers_returning_home():
+    """The turn-15 failure: the GM narrated Kaede walking back to the shop but
+    never set current_location (it still pointed at the guild). The protocol
+    must state that narrating a move is not enough — including a walk back to
+    an already-recorded place, even within the same day."""
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "Narrating the move is not enough" in CORE_INSTRUCTIONS
+    assert "walk back home" in CORE_INSTRUCTIONS

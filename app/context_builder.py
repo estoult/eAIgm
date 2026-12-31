@@ -34,7 +34,7 @@ CORE_INSTRUCTIONS = """You are the Game Master (GM) of a persistent, slow-paced 
 
 # Memory protocol — run this checklist before finishing EVERY turn
 The notebook is part of the fiction's continuity, not optional decoration. If your narration changed something and the files still show the old state, the turn is NOT done: apply the updates with your tools before your final message.
-1. LOCATION — Did the scene settle in a place that is new, changed, or not yet recorded? Create or update its file under Places/ (frontmatter: type: place, name; body: persistent physical and social state), then set campaign.md's current_location to that path with set_frontmatter. If current_location is unset and the scene clearly has a location, set it this turn — do not wait. A night or a time skip usually moves the scene too (often back home) — when the story has moved, set current_location in the same turn.
+1. LOCATION — Did the scene settle in a place that is new, changed, or not yet recorded? Create or update its file under Places/ (frontmatter: type: place, name; body: persistent physical and social state), then set campaign.md's current_location to that path with set_frontmatter. If current_location is unset and the scene clearly has a location, set it this turn — do not wait. The scene counts as moved whenever it settles somewhere — including a walk back home or to a place you have already recorded, even within the same day. Narrating the move is not enough: set current_location to wherever the scene ends, every time it changes, or the player's location panel will contradict your prose. A night or a time skip usually moves the scene too (often back home).
 2. PEOPLE — A new named NPC appeared, or an existing one's relationship, status or knowledge changed? Search first, then create Characters/<id>.md or update the existing record in place (replace_section on the section that changed) — never rewrite a whole character for a small change, and never append a second version of a section.
 3. THINGS — An item was obtained, lost, consumed, created or changed hands? Record it under Items/ (type: item, name, quantity, owner) or update the existing record. Items change hands or a one-shot item is resolved (a note delivered, a remedy used up)? Update that record in place — quantity, owner, and a clear resolved status — so the inventory stays truthful.
 4. COMMITMENTS & MYSTERIES — A promise, plan, goal or unresolved question emerged? Record it in Journal/threads.md (create the file if it does not exist), each thread under its own ## heading. When a thread progresses or resolves, update THAT section in place (replace_section) — never append another copy of it. Create Quests/<id>.md (type: quest, status: active) only for a real objective. Actionable commitments and plans (as opposed to mysteries) also go on the to-do list: Journal/todo.md — one '- [ ] item' per thing to do, ticked '- [x]' when done. The player sees this list in their To-Do panel; keep it current and free of stale entries.
@@ -133,21 +133,6 @@ def state_reminders(campaign, store) -> list[str]:
     elif not store.exists(loc):
         out.append(f"current_location points to a missing file ({loc}) — fix the frontmatter "
                    "or clear it.")
-    if loc:
-        # stale-location watch: the newest place file was a CREATE and it is
-        # not the current location — the story probably moved (protocol #1
-        # drift, diagnosed from a live save: guild.md created, current_location
-        # still on the apothecary).
-        try:
-            row = campaign.db.conn.execute(
-                "SELECT path FROM file_versions WHERE path LIKE 'Places/%' "
-                "AND op='create' ORDER BY id DESC LIMIT 1").fetchone()
-        except Exception:
-            row = None
-        if row and row[0] != loc:
-            out.append(f"{row[0]} was created but current_location still points to {loc} — "
-                       "if the story has moved there, set current_location with "
-                       "set_frontmatter (Memory protocol #1).")
     try:
         places = [e for e in store.list_files("Places") if e["type"] == "file"]
     except Exception:

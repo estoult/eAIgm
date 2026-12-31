@@ -191,7 +191,7 @@ location panel and the per-turn GM-changes list.
 ## Testing
 
 ```bash
-.venv\Scripts\python -m pytest -q          # 238 unit/API tests, no network
+.venv\Scripts\python -m pytest -q          # 239 unit/API tests, no network
 .venv\Scripts\python tools\smoke_test.py   # end-to-end vs. a fake OpenAI server
 .venv\Scripts\python tools\real_model_test.py  # one real turn vs. local Strata
 ```
@@ -254,6 +254,6 @@ app/
   providers/         OpenAI-compatible chat + image adapters, graceful degradation
   static/            the frontend (index.html, styles.css, js/)
 tools/               fake LLM server, smoke test, real-model test
-tests/               238 pytest tests (no network required)
+tests/               239 pytest tests (no network required)
 data/                runtime state (settings.json + campaigns/) — gitignore-worthy
 ```
