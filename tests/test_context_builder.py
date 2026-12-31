@@ -259,3 +259,26 @@ def test_protocol_has_story_momentum_section():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "Story momentum" in CORE_INSTRUCTIONS
     assert "The world does not wait for the player" in CORE_INSTRUCTIONS
+
+
+def test_state_reminder_new_place_file_without_location_update(campaign):
+    """A place file created while current_location points elsewhere = the
+    story probably moved (diagnosed from a live save: guild.md created,
+    current_location still on the apothecary). Deterministic nudge."""
+    from app.context_builder import state_reminders
+    campaign.store.create("Places/apothecary.md", "# Shop\n",
+                          frontmatter={"type": "place", "name": "Shop"})
+    campaign.set_current_location("Places/apothecary.md")
+    campaign.store.create("Places/guild.md", "# Guild\n",
+                          frontmatter={"type": "place", "name": "Guild"})
+    reminders = state_reminders(campaign, campaign.store)
+    assert any("Places/guild.md" in r and "current_location" in r for r in reminders)
+
+
+def test_state_reminder_silent_when_location_is_latest_place(campaign):
+    from app.context_builder import state_reminders
+    campaign.store.create("Places/guild.md", "# Guild\n",
+                          frontmatter={"type": "place", "name": "Guild"})
+    campaign.set_current_location("Places/guild.md")
+    reminders = state_reminders(campaign, campaign.store)
+    assert not any("was created but current_location" in r for r in reminders)

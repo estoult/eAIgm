@@ -133,6 +133,21 @@ def state_reminders(campaign, store) -> list[str]:
     elif not store.exists(loc):
         out.append(f"current_location points to a missing file ({loc}) — fix the frontmatter "
                    "or clear it.")
+    if loc:
+        # stale-location watch: the newest place file was a CREATE and it is
+        # not the current location — the story probably moved (protocol #1
+        # drift, diagnosed from a live save: guild.md created, current_location
+        # still on the apothecary).
+        try:
+            row = campaign.db.conn.execute(
+                "SELECT path FROM file_versions WHERE path LIKE 'Places/%' "
+                "AND op='create' ORDER BY id DESC LIMIT 1").fetchone()
+        except Exception:
+            row = None
+        if row and row[0] != loc:
+            out.append(f"{row[0]} was created but current_location still points to {loc} — "
+                       "if the story has moved there, set current_location with "
+                       "set_frontmatter (Memory protocol #1).")
     try:
         places = [e for e in store.list_files("Places") if e["type"] == "file"]
     except Exception:

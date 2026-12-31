@@ -364,7 +364,17 @@ class MemoryStore:
             if m and len(m.group(1)) <= level:
                 end = j
                 break
-        new_lines = lines[:start + 1] + [""] + new_body.strip("\n").split("\n") + [""] + lines[end:]
+        body_lines = new_body.strip("\n").split("\n")
+        # The model naturally pastes a section back including its heading;
+        # the heading above is kept, so drop a matching leading heading from
+        # the body instead of doubling it. A different heading is content.
+        if body_lines:
+            hm = HEADING_RE.match(body_lines[0])
+            if hm and self._norm_heading(hm.group(2)) == target:
+                body_lines = body_lines[1:]
+                while body_lines and not body_lines[0].strip():
+                    body_lines = body_lines[1:]
+        new_lines = lines[:start + 1] + [""] + body_lines + [""] + lines[end:]
         new_text = "\n".join(new_lines)
         return self.write(rel_path, new_text, author=author,
                           expected_hash=expected_hash, op="section", turn_id=turn_id,

@@ -115,6 +115,28 @@ def test_replace_section_missing_raises(store):
     assert "Real" in str(exc.value)  # error lists existing sections
 
 
+def test_replace_section_strips_matching_leading_heading(store):
+    """The GM naturally pastes a section back including its heading; the tool
+    keeps the heading, so a matching pasted heading must not double it
+    (diagnosed from a live save: '## Orders' x2 in a character file)."""
+    store.create("Characters/pip.md", "# Pip\n\n## Orders\n\n- old item\n",
+                 frontmatter={"id": "pip", "type": "character"})
+    fr = store.replace_section("Characters/pip.md", "## Orders",
+                               "## Orders\n\n- new item\n")
+    assert fr.content.count("## Orders") == 1
+    assert "- new item" in fr.content
+    assert "- old item" not in fr.content
+
+
+def test_replace_section_keeps_nonmatching_leading_heading(store):
+    store.create("Characters/pip.md", "# Pip\n\n## Orders\n\n- old\n",
+                 frontmatter={"id": "pip"})
+    fr = store.replace_section("Characters/pip.md", "## Orders",
+                               "## Orders updated\n\n- new\n")
+    assert "## Orders\n" in fr.content         # kept heading survives
+    assert "## Orders updated" in fr.content   # a different heading is content
+
+
 def test_set_frontmatter(store):
     store.create("Quests/q.md", "# Quest\n", frontmatter={"id": "q1", "type": "quest", "status": "active"})
     fr = store.set_frontmatter("Quests/q.md", updates={"status": "completed"})
