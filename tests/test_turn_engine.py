@@ -504,3 +504,43 @@ async def test_legitimate_final_after_tool_beat_is_persisted(campaign):
     gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
     assert [m["content"] for m in gm] == [DUP_MID, FINAL_DIFFERENT]
     assert result["messages_written"] == 2
+
+
+# Real-save shape (turn 13): a short final message FULLY CONTAINED in a longer
+# mid-turn message. Jaccard (÷ union) was blind to this — a 227-char message
+# fully contained in a 1431-char one scored only 0.23 — so containment (÷ min)
+# is the metric. Fixtures calibrated on real data: subset=1.00, paraphrase=0.90,
+# continuation≈0.39, new=0.28; threshold 0.7.
+SUBSET_SHORT = ("The clerk looks up from his ledger as you approach. His quill pauses mid-stroke. "
+                "The Green Mortar, he says, in the tone of a man who has just been interrupted from a very "
+                "important count. What is it this time?")
+SUBSET_LONG = ("You push through the heavy double doors into the main hall, and the noise hits you first: "
+               "the general roar of a dozen conversations, the clatter of dice, the occasional thud of a "
+               "boot on a table. The smell is leather, ale, and something faintly metallic you have long "
+               "since decided not to think about. The clerk's desk is to the left, behind a half-wall of "
+               "dark wood. You know the man who sits there by the posture: the way he sits very straight, "
+               "the way his ink is always freshly stoppered, the way he looks at you as if you have "
+               "personally owed him money since birth. " + SUBSET_SHORT)
+CONTINUATION = ("Behind him, the hall carries on with dice hitting wood, a laugh from the far tables, and the "
+                "thud of a boot propped on a bench. The clerk himself does not move to help; he waits, pen "
+                "hovering, as if whatever you are about to say can be filed under interruption and dealt with later.")
+
+
+def test_is_near_duplicate_catches_subset_rerenation():
+    from app.turn_engine import is_near_duplicate
+    assert is_near_duplicate(SUBSET_SHORT, [SUBSET_LONG])        # containment 1.00 → drop
+    assert not is_near_duplicate(CONTINUATION, [SUBSET_LONG])    # genuine continuation → keep
+
+
+async def test_subset_rerenation_after_tool_beat_is_not_persisted(campaign):
+    """The turn-13 bug: a short final message repeating a longer mid-turn beat
+    must not land in the transcript a second time."""
+    tc = ToolCall(id="c1", name="read_memory_file",
+                  arguments=json.dumps({"path": "World/premise.md"}))
+    provider = ScriptedProvider([ChatResult(content=SUBSET_LONG, tool_calls=[tc]),
+                                 ChatResult(content=SUBSET_SHORT)])
+    eng = engine(campaign, [], provider=provider)
+    result = await eng.run("I approach the clerk's desk.")
+    assert result["status"] == "complete"
+    gm = [m for m in campaign.db.messages() if m["role"] == "gm"]
+    assert [m["content"] for m in gm] == [SUBSET_LONG]

@@ -66,7 +66,7 @@ def split_messages(content: str) -> list[str]:
     return [p.strip() for p in parts if p and p.strip()]
 
 
-DUP_JACCARD = 0.6       # word-set overlap that counts as "same scene, re-narrated"
+DUP_CONTAINMENT = 0.7   # word-set overlap (÷ smaller set) that counts as "re-narrated"
 DUP_MIN_CHARS = 200     # short beats naturally share words — exempt from the guard
 
 
@@ -79,9 +79,13 @@ def is_near_duplicate(candidate: str, recorded: list) -> bool:
 
     The model sometimes writes a beat alongside a tool call (persisted and
     shown to the player), then re-narrates the same scene as its final message.
-    Paraphrased rewrites of one scene share ~80% of their vocabulary (word-set
-    Jaccard); genuinely different narration stays far below (~10%). Short
-    messages are exempt — brief beats naturally reuse words.
+    Metric: word-set CONTAINMENT (overlap coefficient) |A∩B| / min(|A|,|B|) —
+    "is the candidate covered by an earlier message". Jaccard (÷ union) was
+    blind to subset re-narrations: a 227-char message fully contained in a
+    1431-char one scored only 0.23 (real save, turn 13), slipping under the
+    bar. Calibrated on real data: subset/paraphrase rewrites score 0.90-1.00,
+    genuine continuations and new narration 0.28-0.52. Short messages are
+    exempt — brief beats naturally reuse words.
     """
     if len(candidate) < DUP_MIN_CHARS:
         return False
@@ -92,8 +96,8 @@ def is_near_duplicate(candidate: str, recorded: list) -> bool:
         if len(prev) < DUP_MIN_CHARS:
             continue
         other = _word_set(prev)
-        union = len(cand | other)
-        if union and len(cand & other) / union >= DUP_JACCARD:
+        smallest = min(len(cand), len(other))
+        if smallest and len(cand & other) / smallest >= DUP_CONTAINMENT:
             return True
     return False
 
