@@ -18,6 +18,7 @@ import asyncio
 import json
 from typing import Awaitable, Callable
 
+from .context_builder import file_size_watch
 from .providers.base import ProviderError
 from .tools import TOOLS, ToolExecutor
 from .turn_engine import TurnBusy
@@ -42,6 +43,7 @@ DREAM_SYSTEM = """You are running a coherence maintenance pass ("a dream") over 
    - DUPLICATES: repeated sections, near-identical bullets, variant headings — consolidate to one canonical version (recency wins).
    - ONE RECORD PER ENTITY: two files covering the same character, place or item — merge into the canonical one and archive the duplicate.
    - CONTRADICTIONS: between files, or between a file and the story — the most recent story evidence wins; fix the file.
+   - SIZE: files over their char limit (the File size watch below lists them) must be sanitized — keep important facts as bare facts (drop the dialog context around them), consolidate duplicates, split overflow into companion files, archive low-relevance details. Shrinking is the goal; never pad or invent to fill space.
 3. REPAIR — apply fixes with your tools (update_memory_file, set_frontmatter, archive_memory_file…). Small, targeted edits. NEVER invent new lore, names or events: only rephrase, consolidate, re-stamp, move or remove what the story already established. When in doubt, keep it and report it.
 4. REPORT — finish with a short Markdown report: what you checked, what you changed (one line per change with its reason), and anything you found but deliberately left alone.
 
@@ -129,6 +131,11 @@ class DreamPass:
                   f"Day {camp.day} (campaign.md frontmatter `day`).")
         loc = camp.current_location
         header += f"\n\n# Current location\n\n{loc or '(unset)'}"
+        watch = file_size_watch(camp.store)
+        if watch:
+            lines = [f"- {w['path']} — {w['chars']}/{w['max_chars']} chars ({w['pct']}%)"
+                     for w in watch]
+            header += "\n\n# File size watch\n\n" + "\n".join(lines)
         system = (DREAM_SYSTEM + "\n\n" + header
                   + "\n\n# Campaign notebook (authoritative files)\n\n"
                   + self._notebook())

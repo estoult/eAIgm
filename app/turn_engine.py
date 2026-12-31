@@ -41,7 +41,7 @@ MESSAGE_SEP_RE = re.compile(r"^\s*-{3,}\s*$", re.M)
 MEMORY_PASS_PROMPT = (
     "[system] Your narration for this turn is complete and has been recorded. "
     "Now run the end-of-turn memory check. Review the Memory protocol checklist "
-    "(LOCATION, PEOPLE, THINGS, COMMITMENTS & MYSTERIES, WORLD STATE, SKILLS, CALENDAR) "
+    "(LOCATION, PEOPLE, THINGS, COMMITMENTS & MYSTERIES, WORLD STATE, SKILLS, CALENDAR, FILE SIZE) "
     "against everything that just happened in your narration. If any memory file "
     "should change — a place visited or altered, an NPC introduced or changed, an "
     "item gained, lost, resolved or changed hands, a promise or mystery opened, a "

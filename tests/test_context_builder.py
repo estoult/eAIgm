@@ -216,3 +216,35 @@ def test_state_reminder_when_day_missing(campaign):
     campaign.store.write("campaign.md", fm_mod.update_frontmatter(content, {}, ["day"]))
     reminders = state_reminders(campaign, campaign.store)
     assert any("day" in r for r in reminders)
+
+
+# ------------------------------------------------------------- size limits
+
+def test_file_size_watch_empty_when_under(campaign):
+    from app.context_builder import file_size_watch
+    assert file_size_watch(campaign.store) == []
+
+
+def test_file_size_watch_and_state_section(campaign):
+    from app.context_builder import file_size_watch
+    campaign.store.create("Characters/pip.md", "# Pip\n\n" + "x" * 1950 + "\n",
+                          frontmatter={"id": "pip", "type": "character", "name": "Pip"})
+    watch = file_size_watch(campaign.store)
+    assert any(w["path"] == "Characters/pip.md" and w["pct"] >= 90 for w in watch)
+    system = build(campaign)[0][0]["content"]
+    assert "File size watch" in system
+    assert "Characters/pip.md" in system
+
+
+def test_state_reminder_when_files_over_cap(campaign):
+    from app.context_builder import state_reminders
+    campaign.store.create("Characters/pip.md", "# Pip\n\n" + "x" * 2400,
+                          frontmatter={"id": "pip", "type": "character"})
+    reminders = state_reminders(campaign, campaign.store)
+    assert any("Characters/pip.md" in r and "sanitize" in r.lower() for r in reminders)
+
+
+def test_protocol_covers_file_size_rule():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "FILE SIZE" in CORE_INSTRUCTIONS
+    assert "sanitize" in CORE_INSTRUCTIONS.lower()

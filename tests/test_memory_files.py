@@ -1,7 +1,8 @@
 import pytest
 
 from app.memory_files import (FileConflictError, FileExistsError, MemoryError,
-                              MemoryStore, PathSafetyError, content_hash)
+                              MemoryStore, PathSafetyError, SizeLimitError,
+                              char_limit, content_hash)
 
 
 # ---------------------------------------------------------------- basics
@@ -248,3 +249,81 @@ def test_atomic_write_leaves_no_temp_files(store):
     store.write("Notes.md", "y\n")
     leftovers = [p for p in store.root.rglob("*.tmp-*")]
     assert not leftovers
+
+
+# ------------------------------------------------------------- size limits
+
+def test_char_limit_dir_rules():
+    assert char_limit("Characters/pip.md") == 2000
+    assert char_limit("Places/inn.md") == 2000
+    assert char_limit("Items/sword.md") == 1500
+    assert char_limit("Quests/q.md") == 2000
+    assert char_limit("World/lore.md") == 4000
+    assert char_limit("Journal/threads.md") == 4000
+    assert char_limit("Skills/x.md") == 3000
+    assert char_limit("Memories/sessions/session-001.md") == 6000
+    assert char_limit("campaign.md") == 3000           # root default
+    assert char_limit("Notes/misc.md") == 3000         # default fallback
+
+
+def test_char_limit_archive_uncapped():
+    assert char_limit("Archive/pip.md") is None
+
+
+def test_char_limit_frontmatter_override():
+    assert char_limit("Characters/pip.md", {"max_chars": 5000}) == 5000
+    assert char_limit("Characters/pip.md", {"max_chars": "abc"}) == 2000      # invalid → dir rule
+    assert char_limit("Characters/pip.md", {"max_chars": 10}) == 200          # clamped low
+    assert char_limit("Characters/pip.md", {"max_chars": 10 ** 9}) == 200000  # clamped high
+
+
+def test_store_write_enforces_max_chars(store):
+    store.create("Characters/big.md", "# Big\n")
+    with pytest.raises(SizeLimitError):
+        store.write("Characters/big.md", "x" * 500, max_chars=100)
+    fr = store.write("Characters/big.md", "y" * 50, max_chars=100)  # under → OK
+    assert len(fr.content) == 50
+    fr = store.write("Characters/big.md", "z" * 500)  # UI path: no cap → always OK
+    assert len(fr.content) == 500
+
+
+def test_store_create_enforces_max_chars(store):
+    with pytest.raises(SizeLimitError):
+        store.create("Places/huge.md", "x" * 500, max_chars=100)
+    assert not store.exists("Places/huge.md")  # nothing was written
+    store.create("Places/small.md", "x" * 50, max_chars=100)
+
+
+def test_store_append_and_replace_section_enforce(store):
+    store.create("Journal/log.md", "a" * 50)
+    with pytest.raises(SizeLimitError):
+        store.append("Journal/log.md", "b" * 500, max_chars=100)
+    fr = store.append("Journal/log.md", "b" * 10, max_chars=100)
+    assert len(fr.content) <= 100
+
+    store.create("Characters/sec.md", "# Sec\n\n## Part\n\nold body\n\n## Keep\n\nstuff\n")
+    with pytest.raises(SizeLimitError):
+        store.replace_section("Characters/sec.md", "Part", "x" * 500, max_chars=60)
+    fr = store.replace_section("Characters/sec.md", "Part", "tiny", max_chars=60)
+    assert len(fr.content) <= 60
+
+
+def test_tree_and_size_info_expose_caps(store):
+    store.create("Characters/pip.md", "# Pip\n\n" + "x" * 100,
+                 frontmatter={"id": "pip", "type": "character", "name": "Pip"})
+    info = store.size_info("Characters/pip.md")
+    assert info["max_chars"] == 2000
+    assert info["override"] is False
+    assert info["pct"] == round(info["chars"] * 100 / 2000)
+
+    store.set_frontmatter("Characters/pip.md", updates={"max_chars": 5000})
+    info = store.size_info("Characters/pip.md")
+    assert info["max_chars"] == 5000
+    assert info["override"] is True
+
+    tree = store.tree()
+    chars_node = next(n for n in tree if n["path"] == "Characters/")
+    pip_node = next(c for c in chars_node["children"] if c["name"] == "pip.md")
+    assert pip_node["max_chars"] == 5000
+    assert pip_node["chars"] > 0
+    assert pip_node["pct"] >= 0

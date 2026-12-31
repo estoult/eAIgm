@@ -820,11 +820,18 @@ function treeNode(node) {
     return el("div", { class: "tree-dir" }, row, kids);
   }
   const selected = S.openFile && S.openFile.path === node.path;
+  const warn = node.pct != null && node.pct >= 90
+    ? el("span", {
+        class: "tree-warn" + (node.pct > 100 ? " over" : ""), text: "⚠",
+        title: `${node.chars.toLocaleString()} / ${node.max_chars.toLocaleString()} chars `
+             + `(${node.pct}%) — at/over the file limit`,
+      })
+    : null;
   return el("div", {
     class: "tree-row" + (selected ? " selected" : ""),
     title: node.path,
     onclick: () => openFile(node.path),
-  }, el("span", { class: "row-icon", text: "📄" }), el("span", { text: node.name }));
+  }, el("span", { class: "row-icon", text: "📄" }), el("span", { text: node.name }), warn);
 }
 
 async function openFile(path) {
@@ -838,8 +845,9 @@ async function openFile(path) {
       mtime: data.file.mtime,
       frontmatter: data.file.frontmatter,
       versions: data.versions || [],
+      size: data.size_info || null,
       dirty: false,
-      preview: false,
+      preview: true,
       history: false,
     };
     $("#searchInput").value = "";
@@ -873,6 +881,7 @@ function renderFileDetail() {
   $("#fileAuthor").textContent = lastAuthor ? `last edit: ${lastAuthor}` : "";
   $("#fileMeta").textContent =
     `${f.versions.length ? f.versions.length + " version(s) · " : ""}${shortHash(f.hash)} · ${fmtTime(f.mtime)}`;
+  renderSizeRow();
   const editor = $("#fileEditor");
   editor.value = f.content;
   editor.readOnly = !!S.busy || (S.campState && S.campState.turn_state !== "idle");
@@ -896,6 +905,51 @@ function togglePreview() {
   S.openFile.preview = !S.openFile.preview;
   S.openFile.history = false;
   renderFileDetail();
+}
+
+/* Char-count row under the file header: current chars / limit, warning colours
+   at 90%+ (amber) and over (red), plus the per-file max_chars override input. */
+function renderSizeRow() {
+  const f = S.openFile;
+  const row = $("#fileSizeRow");
+  row.innerHTML = "";
+  if (!f || !f.size) { row.classList.add("hidden"); return; }
+  row.classList.remove("hidden");
+  const s = f.size;
+  const cls = s.pct != null && s.pct > 100 ? " over"
+            : s.pct != null && s.pct >= 90 ? " warn" : "";
+  const capText = s.max_chars != null ? s.max_chars.toLocaleString() + " chars" : "no limit";
+  row.append(el("span", { class: "size-count" + cls,
+    text: `${s.chars.toLocaleString()} / ${capText}${s.pct != null ? " (" + s.pct + "%)" : ""}` }));
+  if (s.override) row.append(el("span", { class: "size-badge", text: "custom limit" }));
+  const input = el("input", { type: "number", class: "size-input", min: "200", max: "200000",
+    value: s.max_chars != null ? String(s.max_chars) : "", placeholder: "default" });
+  row.append(input,
+    el("button", { class: "ghost-btn small", text: "Set limit", onclick: () => setLimit(input) }),
+    el("span", { class: "hint", text: "empty = default" }));
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); setLimit(input); }
+  });
+}
+
+async function setLimit(input) {
+  const f = S.openFile;
+  if (!f) return;
+  const v = input.value.trim();
+  if (v !== "" && (!/^\d+$/.test(v) || parseInt(v, 10) < 200 || parseInt(v, 10) > 200000)) {
+    toast("Limit must be an integer between 200 and 200000 (or empty for the default)", "error");
+    return;
+  }
+  try {
+    const res = await api.setFileMaxChars(S.slug, f.path, v === "" ? null : parseInt(v, 10));
+    f.size = { chars: res.chars, max_chars: res.max_chars, pct: res.pct, override: res.override };
+    toast(v === "" ? "Limit cleared — back to the default"
+                   : `Char limit set to ${res.max_chars}`, "ok");
+    renderSizeRow();
+    await refreshTreeQuiet();
+  } catch (e) {
+    toast(`Could not set limit: ${e.message}`, "error");
+  }
 }
 
 function toggleHistory() {
@@ -949,7 +1003,9 @@ async function saveOpenFile(force) {
     const res = await api.updateFile(S.slug, f.path, f.content, force ? null : f.hash);
     f.hash = res.file.hash;
     f.dirty = false;
+    if (res.size_info) f.size = res.size_info;
     setSaveState("saved", "Saved ✓");
+    renderSizeRow();
     await refreshTreeQuiet();
   } catch (e) {
     if (e.status === 409 && !force) {

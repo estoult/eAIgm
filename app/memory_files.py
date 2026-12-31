@@ -48,6 +48,57 @@ class FileExistsError(MemoryError):
     pass
 
 
+class SizeLimitError(MemoryError):
+    """Raised when a write would push a campaign file over its char limit."""
+
+
+# Per-type character budgets for campaign files. Entity files stay tight;
+# lore and journal files may run longer. A file's frontmatter `max_chars`
+# overrides its directory rule (the player can raise it in the UI).
+DEFAULT_CHAR_LIMITS = {
+    "Characters": 2000,
+    "Places": 2000,
+    "Items": 1500,
+    "Quests": 2000,
+    "World": 4000,
+    "Journal": 4000,
+    "Skills": 3000,
+    "Memories/sessions": 6000,
+}
+DEFAULT_CHAR_LIMIT = 3000
+CHAR_LIMIT_FLOOR = 200
+CHAR_LIMIT_CEILING = 200000
+
+SIZE_GUIDANCE = (
+    "Sanitize the file, then retry: keep important facts as bare facts "
+    "(drop the dialog context around them), consolidate duplicates, split the "
+    "overflow into a companion file, or archive low-relevance details. "
+    "Writes that keep the file at or under its limit always pass."
+)
+
+
+def char_limit(rel_path: str, frontmatter: dict | None = None) -> int | None:
+    """Char budget for a campaign file: frontmatter override > dir rule > default.
+
+    ``None`` for Archive/ (retired files are not capped).
+    """
+    p = rel_path.replace("\\", "/")
+    if p.startswith("Archive/"):
+        return None
+    if frontmatter:
+        try:
+            v = int(frontmatter.get("max_chars"))
+            if v > 0:
+                return max(CHAR_LIMIT_FLOOR, min(v, CHAR_LIMIT_CEILING))
+        except (TypeError, ValueError):
+            pass
+    best: tuple[str, int] | None = None
+    for d, lim in DEFAULT_CHAR_LIMITS.items():
+        if p.startswith(d + "/") and (best is None or len(d) > len(best[0])):
+            best = (d, lim)
+    return best[1] if best else DEFAULT_CHAR_LIMIT
+
+
 @dataclass
 class FileRead:
     path: str            # relative posix path, e.g. "Characters/elena.md"
@@ -146,15 +197,29 @@ class MemoryStore:
                 if child.is_dir():
                     out["children"].append(node(child))
                 elif child.suffix.lower() == EDITABLE_EXT:
-                    out["children"].append({"path": self.rel(child), "name": child.name, "type": "file"})
+                    out["children"].append(self._file_node(child))
             return out
 
         roots = [node(d) for d in sorted(self.root.iterdir())
                  if d.is_dir() and not d.name.startswith(".") and d.name != "images"]
-        files = [{"path": self.rel(f), "name": f.name, "type": "file"}
-                 for f in sorted(self.root.iterdir())
+        files = [self._file_node(f) for f in sorted(self.root.iterdir())
                  if f.is_file() and f.suffix.lower() == EDITABLE_EXT and not f.name.startswith(".")]
         return files + roots
+
+    def _file_node(self, full: Path) -> dict:
+        """Tree node for one file, with char-count info for the size warnings."""
+        out = {"path": self.rel(full), "name": full.name, "type": "file"}
+        try:
+            text = full.read_text(encoding="utf-8")
+        except OSError:
+            return out
+        fm, _ = fm_mod.parse(text)
+        cap = char_limit(out["path"], fm)
+        chars = len(text)
+        out["chars"] = chars
+        out["max_chars"] = cap
+        out["pct"] = round(chars * 100 / cap) if cap else None
+        return out
 
     def all_markdown(self) -> list[Path]:
         out = []
@@ -204,7 +269,8 @@ class MemoryStore:
         self.db.add_change(author, op, rel_path, detail, turn_id)
 
     def create(self, rel_path: str, content: str, author: str = "player",
-               frontmatter: dict | None = None, turn_id: int | None = None) -> FileRead:
+               frontmatter: dict | None = None, turn_id: int | None = None,
+               max_chars: int | None = None) -> FileRead:
         full = self.resolve(rel_path)
         if full.exists():
             raise FileExistsError(f"File already exists: {self.rel(full)}")
@@ -218,6 +284,10 @@ class MemoryStore:
             text = fm_mod.render(merged, body)
         else:
             text = content
+        if max_chars is not None and len(text) > max_chars:
+            raise SizeLimitError(
+                f"{self.rel(full)} would be {len(text)} chars — over its "
+                f"{max_chars}-char limit. " + SIZE_GUIDANCE)
         fm_mod.parse(text)  # round-trip validation
         self._atomic_write(full, text)
         rel = self.rel(full)
@@ -226,7 +296,8 @@ class MemoryStore:
 
     def write(self, rel_path: str, content: str, author: str = "player",
               expected_hash: str | None = None, op: str = "update",
-              turn_id: int | None = None, detail: str = "") -> FileRead:
+              turn_id: int | None = None, detail: str = "",
+              max_chars: int | None = None) -> FileRead:
         full = self.resolve(rel_path, must_exist=True)
         rel = self.rel(full)
         current = self.read(rel)
@@ -235,17 +306,23 @@ class MemoryStore:
                 f"{rel} changed since it was read (expected {expected_hash[:8]}…, "
                 f"actual {current.hash[:8]}…). Re-read the file and retry."
             )
+        if max_chars is not None and len(content) > max_chars:
+            raise SizeLimitError(
+                f"{rel} would be {len(content)} chars — over its {max_chars}-char "
+                f"limit. " + SIZE_GUIDANCE)
         fm_mod.parse(content)  # validate
         self._atomic_write(full, content)
         self._record(rel, content, author, op, turn_id, detail)
         return self.read(rel)
 
     def append(self, rel_path: str, text: str, author: str = "player",
-               expected_hash: str | None = None, turn_id: int | None = None) -> FileRead:
+               expected_hash: str | None = None, turn_id: int | None = None,
+               max_chars: int | None = None) -> FileRead:
         current = self.read(rel_path)
         sep = "" if current.content.endswith("\n\n") else ("\n" if current.content.endswith("\n") else "\n\n")
         return self.write(rel_path, current.content + sep + text.strip("\n") + "\n",
-                          author=author, expected_hash=expected_hash, op="append", turn_id=turn_id)
+                          author=author, expected_hash=expected_hash, op="append",
+                          turn_id=turn_id, max_chars=max_chars)
 
     def set_frontmatter(self, rel_path: str, updates: dict | None = None,
                         remove_keys: list[str] | None = None, author: str = "player",
@@ -258,7 +335,8 @@ class MemoryStore:
 
     def replace_section(self, rel_path: str, heading: str, new_body: str,
                         author: str = "player", expected_hash: str | None = None,
-                        turn_id: int | None = None) -> FileRead:
+                        turn_id: int | None = None,
+                        max_chars: int | None = None) -> FileRead:
         """Replace the body under a Markdown heading, keeping the heading itself.
 
         The section ends at the next heading of the same or higher level (or EOF).
@@ -290,7 +368,21 @@ class MemoryStore:
         new_text = "\n".join(new_lines)
         return self.write(rel_path, new_text, author=author,
                           expected_hash=expected_hash, op="section", turn_id=turn_id,
-                          detail=f"section {heading!r}")
+                          detail=f"section {heading!r}", max_chars=max_chars)
+
+    def size_info(self, rel_path: str) -> dict:
+        """Chars / cap / pct / override for one file (UI size row + tree icons)."""
+        fr = self.read(rel_path)
+        cap = char_limit(fr.path, fr.frontmatter)
+        override = False
+        try:
+            override = int(fr.frontmatter.get("max_chars")) > 0
+        except (TypeError, ValueError):
+            pass
+        chars = len(fr.content)
+        return {"chars": chars, "max_chars": cap,
+                "pct": round(chars * 100 / cap) if cap else None,
+                "override": override}
 
     @staticmethod
     def _norm_heading(text: str) -> str:

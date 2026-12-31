@@ -69,6 +69,9 @@ export const api = {
     req("POST", `/api/campaigns/${enc(slug)}/file/archive`, { path }),
   restoreFile: (slug, versionId) =>
     req("POST", `/api/campaigns/${enc(slug)}/file/restore`, { version_id: versionId }),
+  setFileMaxChars: (slug, path, maxChars) =>
+    req("POST", `/api/campaigns/${enc(slug)}/file/max_chars`,
+        { path, max_chars: maxChars }),
   search: (slug, q, limit = 10) =>
     req("GET", `/api/campaigns/${enc(slug)}/search?q=${enc(q)}&limit=${limit}`),
   changes: (slug, turnId = null) =>

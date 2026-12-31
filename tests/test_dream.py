@@ -110,3 +110,13 @@ async def test_dream_provider_error_is_reported(campaign):
     assert result["status"] == "error"
     assert "upstream exploded" in result["error"]
     assert campaign.db.turn_state == "idle"
+
+
+async def test_dream_context_includes_size_watch(campaign):
+    campaign.store.create("Characters/pip.md", "# Pip\n\n" + "x" * 2400,
+                          frontmatter={"id": "pip", "type": "character"})
+    provider = ScriptedProvider([ChatResult(content="All coherent. No changes.")])
+    dream = DreamPass(campaign, provider, NullImageProvider(), {})
+    msgs = dream._context()
+    assert "File size watch" in msgs[0]["content"]
+    assert "Characters/pip.md" in msgs[0]["content"]

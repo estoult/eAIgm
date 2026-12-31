@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from . import frontmatter as fm_mod
+from .memory_files import char_limit
 
 CORE_INSTRUCTIONS = """You are the Game Master (GM) of a persistent, slow-paced text RPG. You narrate the world, play every NPC, describe consequences, and maintain continuity across sessions. The player controls only their own character.
 
@@ -40,6 +41,7 @@ The notebook is part of the fiction's continuity, not optional decoration. If yo
 5. WORLD STATE — Permanent changes (stock levels, seasons, repairs, discoveries, rumors)? Update the relevant existing file in place: replace_section for a section whose state evolved (treatment underway → resolved, stock low → restocked), append only for new material.
 6. SKILLS — Before narrating a complex or recurring scene type, check the catalog and load_skill what applies. When the same guidance keeps proving useful, extend that skill with update_skill instead of improvising it again; create a new skill only when nothing covers the need.
 7. CALENDAR — Did a night fall or time skip in the narration? Call advance_day (days=N) and stamp the notes you touch with 'Day N' instead of relative words ('this afternoon', 'tomorrow') that go stale.
+8. FILE SIZE — Every file has a char budget (Characters/Places 2000, Items 1500, World/Journal 4000, default 3000; frontmatter max_chars overrides). When a write is refused for size, or the File size watch lists a file: sanitize BEFORE recording more — keep important facts as bare facts ('her mother is dead' stays; the conversation that revealed it goes), drop stale detail, consolidate duplicates, split overflow into a companion file (Characters/pip.md + Characters/pip-history.md), or archive low-relevance parts. Never delete important facts to fit.
 Ordinary dialogue needs no records. Record what a future session must not forget.
 
 # Pacing (fundamental)
@@ -139,6 +141,44 @@ def state_reminders(campaign, store) -> list[str]:
                        "set day: 1 with set_frontmatter.")
     except Exception:
         pass
+    watch = file_size_watch(store)
+    if watch:
+        paths = ", ".join(w["path"] for w in watch[:5])
+        more = f" (+{len(watch) - 5} more)" if len(watch) > 5 else ""
+        out.append(f"{len(watch)} file(s) at/over their char limit ({paths}{more}) — "
+                   "sanitize before recording new beats (Memory protocol #8): keep "
+                   "important facts as bare facts, drop dialog context, consolidate "
+                   "duplicates, split overflow into a companion file, or archive "
+                   "low-relevance details.")
+    return out
+
+
+def file_size_watch(store, threshold: int = 90) -> list[dict]:
+    """Files at or above `threshold`% of their char limit (Archive excluded).
+
+    Sorted by pct descending. Each entry: {path, chars, max_chars, pct}.
+    """
+    out: list[dict] = []
+    try:
+        paths = store.all_markdown()
+    except Exception:
+        return out
+    for full in paths:
+        rel = store.rel(full)
+        if "Archive" in full.parts:
+            continue
+        try:
+            fr = store.read(rel)
+            cap = char_limit(rel, fr.frontmatter)
+        except Exception:
+            continue
+        if not cap:
+            continue
+        chars = len(fr.content)
+        pct = round(chars * 100 / cap)
+        if pct >= threshold:
+            out.append({"path": rel, "chars": chars, "max_chars": cap, "pct": pct})
+    out.sort(key=lambda w: -w["pct"])
     return out
 
 
@@ -296,6 +336,14 @@ class ContextBuilder:
         if todo:
             state_parts.append(f"## To-do list (Journal/todo.md)\n\n{todo}")
             report.included_files.append("Journal/todo.md")
+
+        watch = file_size_watch(self.store)
+        if watch:
+            lines = [f"- {w['path']} — {w['chars']}/{w['max_chars']} chars ({w['pct']}%)"
+                     for w in watch]
+            state_parts.append("## File size watch\n\n" + "\n".join(lines)
+                               + "\n\n(At/over the char limit — sanitize before they "
+                                 "grow further: Memory protocol #8.)")
 
         summaries = self.session_summaries()
         if summaries:

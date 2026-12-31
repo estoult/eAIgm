@@ -460,6 +460,7 @@ def read_file(request: Request, slug: str, path: str):
         return {"file": {"path": fr.path, "content": fr.content,
                          "frontmatter": fr.frontmatter, "body": fr.body,
                          "hash": fr.hash, "size": fr.size, "mtime": fr.mtime},
+                "size_info": campaign.store.size_info(fr.path),
                 "versions": versions,
                 "turn_state": campaign.db.turn_state}
 
@@ -477,7 +478,8 @@ def create_file(request: Request, slug: str, body: dict):
                                        frontmatter=body.get("frontmatter"))
         except Exception as exc:
             raise _memory_http_error(exc)
-        return {"file": {"path": fr.path, "hash": fr.hash, "size": fr.size}}
+        return {"file": {"path": fr.path, "hash": fr.hash, "size": fr.size},
+                "size_info": campaign.store.size_info(fr.path)}
 
 
 @app.put("/api/campaigns/{slug}/file")
@@ -493,7 +495,8 @@ def update_file(request: Request, slug: str, body: dict):
             fr = campaign.store.write(path, content, author="player", expected_hash=expected)
         except Exception as exc:
             raise _memory_http_error(exc)
-        return {"file": {"path": fr.path, "hash": fr.hash, "size": fr.size}}
+        return {"file": {"path": fr.path, "hash": fr.hash, "size": fr.size},
+                "size_info": campaign.store.size_info(fr.path)}
 
 
 @app.delete("/api/campaigns/{slug}/file")
@@ -545,6 +548,35 @@ def restore_file(request: Request, slug: str, body: dict):
         except Exception as exc:
             raise _memory_http_error(exc)
         return {"file": {"path": fr.path, "hash": fr.hash}}
+
+
+@app.post("/api/campaigns/{slug}/file/max_chars")
+def set_file_max_chars(request: Request, slug: str, body: dict):
+    """Set (or clear, with null) a file's max_chars frontmatter override."""
+    with campaign_scope(request, slug) as campaign:
+        require_idle(campaign)
+        path = body.get("path")
+        if not isinstance(path, str):
+            raise HTTPException(status_code=400, detail="path is required")
+        mc = body.get("max_chars")
+        try:
+            if mc is None:
+                fr = campaign.store.set_frontmatter(path, remove_keys=["max_chars"],
+                                                    author="player")
+            else:
+                mc = int(mc)
+                if not 200 <= mc <= 200000:
+                    raise ValueError("out of range")
+                fr = campaign.store.set_frontmatter(path, updates={"max_chars": mc},
+                                                    author="player")
+        except FileNotFoundError:
+            raise HTTPException(status_code=404, detail=f"No such file: {path}")
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail=(
+                "max_chars must be null or an integer between 200 and 200000"))
+        except Exception as exc:
+            raise _memory_http_error(exc)
+        return {"path": fr.path, **campaign.store.size_info(fr.path)}
 
 
 @app.get("/api/campaigns/{slug}/search")

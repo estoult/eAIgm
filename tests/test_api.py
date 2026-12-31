@@ -378,3 +378,75 @@ def test_import_rejects_garbage(client):
     r = client.post("/api/campaigns/import",
                     files={"file": ("bad.zip", b"not a zip at all", "application/zip")})
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------- file size caps
+
+def test_file_get_includes_size_info(client, slug):
+    data = client.get(f"/api/campaigns/{slug}/file", params={"path": "World/premise.md"}).json()
+    size = data["size_info"]
+    assert size["max_chars"] == 4000          # World rule
+    assert size["chars"] == len(data["file"]["content"])
+    assert size["override"] is False
+    assert size["pct"] >= 0
+
+
+def test_tree_nodes_carry_size_info(client, slug):
+    client.post(f"/api/campaigns/{slug}/file",
+                json={"path": "Characters/moth.md", "content": "# Moth\n" + "x" * 2400,
+                      "frontmatter": {"type": "character", "name": "Moth"}})
+    tree = client.get(f"/api/campaigns/{slug}/files/tree").json()["tree"]
+    chars_node = next(n for n in tree if n["path"] == "Characters/")
+    moth = next(c for c in chars_node["children"] if c["name"] == "moth.md")
+    assert moth["max_chars"] == 2000
+    assert moth["pct"] >= 100   # over the cap (the UI path allows the write)
+
+
+def test_set_max_chars_endpoint(client, slug):
+    client.post(f"/api/campaigns/{slug}/file",
+                json={"path": "Characters/moth.md", "content": "# Moth\n",
+                      "frontmatter": {"type": "character", "name": "Moth"}})
+    r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                    json={"path": "Characters/moth.md", "max_chars": 5000})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["max_chars"] == 5000 and body["override"] is True
+    fm = client.get(f"/api/campaigns/{slug}/file",
+                    params={"path": "Characters/moth.md"}).json()["file"]["frontmatter"]
+    assert fm["max_chars"] == 5000
+
+    r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                    json={"path": "Characters/moth.md", "max_chars": None})
+    assert r.status_code == 200
+    assert r.json()["override"] is False
+    assert r.json()["max_chars"] == 2000  # back to the Characters rule
+
+
+def test_set_max_chars_validates(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                    json={"path": "World/premise.md", "max_chars": 10})
+    assert r.status_code == 400
+    r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                    json={"path": "World/premise.md", "max_chars": "abc"})
+    assert r.status_code == 400
+    r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                    json={"path": "Notes/nope.md", "max_chars": 5000})
+    assert r.status_code == 404
+
+
+def test_set_max_chars_locked_during_turn(client, slug):
+    set_turn_state(slug, "generating")
+    try:
+        r = client.post(f"/api/campaigns/{slug}/file/max_chars",
+                        json={"path": "World/premise.md", "max_chars": 5000})
+        assert r.status_code == 409
+    finally:
+        set_turn_state(slug, "idle")
+
+
+def test_player_ui_write_over_cap_is_allowed(client, slug):
+    # Player edits are the override path: the API never caps UI writes.
+    r = client.post(f"/api/campaigns/{slug}/file",
+                    json={"path": "Characters/big.md", "content": "x" * 5000})
+    assert r.status_code == 200
+    assert r.json()["size_info"]["pct"] >= 200

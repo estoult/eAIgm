@@ -377,3 +377,83 @@ async def test_advance_day_tool_validates_integer(executor, campaign):
     assert not ok
     assert "integer" in result
     assert campaign.store.read("campaign.md").frontmatter["day"] == 1
+
+
+# --------------------------------------------------------- size-limit guard
+
+async def test_gm_update_over_cap_refused_with_guidance(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md", content="# Pip\n")
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/pip.md", content="x" * 3000)
+    assert not ok
+    assert "limit" in result and "Sanitize" in result
+    assert len(campaign.store.read("Characters/pip.md").content) < 3000  # unchanged
+
+
+async def test_gm_append_over_cap_refused(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md", content="# Pip\n")
+    result, ok = await call(executor, "update_memory_file", path="Characters/pip.md",
+                            content="y" * 3000, mode="append")
+    assert not ok and "limit" in result
+
+
+async def test_gm_replace_section_over_cap_refused(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md",
+               content="# Pip\n\n## Notes\n\nsmall\n")
+    result, ok = await call(executor, "update_memory_file", path="Characters/pip.md",
+                            content="x" * 3000, mode="replace_section",
+                            section_heading="Notes")
+    assert not ok and "limit" in result
+
+
+async def test_gm_under_cap_and_shrinking_always_allowed(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md", content="# Pip\n")
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/pip.md", content="z" * 1500)
+    assert ok  # 1500 + frontmatter stays under the 2000 cap
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/pip.md", content="tiny")
+    assert ok  # shrinking always passes
+
+
+async def test_gm_create_over_cap_refused(executor, campaign):
+    result, ok = await call(executor, "create_memory_file",
+                            path="Characters/huge.md", content="x" * 3000)
+    assert not ok and "limit" in result
+    assert not campaign.store.exists("Characters/huge.md")
+
+
+async def test_gm_max_chars_override_raises_the_ceiling(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md", content="# Pip\n",
+               frontmatter={"max_chars": 5000})
+    result, ok = await call(executor, "update_memory_file",
+                            path="Characters/pip.md", content="w" * 3000)
+    assert ok
+
+
+# ------------------------------------------------- pasted-separator artifacts
+
+async def test_gm_replace_with_pasted_separator_does_not_double_frontmatter(executor, campaign):
+    await call(executor, "create_memory_file", path="Characters/pip.md",
+               content="# Pip\n\nfacts\n",
+               frontmatter={"id": "pip", "type": "character", "name": "Pip"})
+    fr = campaign.store.read("Characters/pip.md")
+    # The model copies the read-response separator ('---' after HASH) along
+    # with the file: content opens with a stray '---' before the real fm.
+    pasted = "---\n" + fr.content + "\n\n- new beat\n"
+    result, ok = await call(executor, "update_memory_file", path="Characters/pip.md",
+                            content=pasted, mode="replace")
+    assert ok
+    text = campaign.store.read("Characters/pip.md").content
+    assert text.count("---") == 2, f"frontmatter must stay single, got:\n{text[:200]}"
+    assert text.count("id: pip") == 1
+    assert "new beat" in text
+
+
+async def test_gm_create_with_pasted_separator_strips_it(executor, campaign):
+    result, ok = await call(executor, "create_memory_file", path="Characters/moth2.md",
+                            content="---\n---\nid: moth2\ntype: character\n---\n\n# Moth2\n")
+    assert ok
+    fr = campaign.store.read("Characters/moth2.md")
+    assert fr.frontmatter.get("id") == "moth2"
+    assert fr.body.lstrip().startswith("# Moth2")

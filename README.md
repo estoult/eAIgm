@@ -57,7 +57,7 @@ boundary below), `--port 9000`, `--reload` (dev).
 |---|---|
 | **Left — Game State** | Calendar (the campaign Day counter), current location (name + illustration only), and the To-Do list (pinned `- [ ]` items from `Journal/todo.md` + active quests). Parsed live from the authoritative Markdown files — it can never contradict them. |
 | **Center — Narrative** | The transcript. The GM may send several messages per turn (separated by `---` in its output). Streaming while it thinks; tool activity shown as small monoline entries. Cancel button while a turn runs. |
-| **Right — Campaign Memory** | An IDE-style explorer over the campaign's Markdown files: browse, search, open, edit, preview, rename/move, archive, delete, version history + restore. Every change is attributed (player / GM) and recorded. |
+| **Right — Campaign Memory** | An IDE-style explorer over the campaign's Markdown files: browse, search, open, edit, preview, size warnings (⚠ at 90 %+ of the file's char limit), rename/move, archive, delete, version history + restore. Every change is attributed (player / GM) and recorded. |
 
 **Editing lock:** while a GM turn is active (state `generating` /
 `applying_changes`), all memory *writes* are refused by the backend (HTTP 409)
@@ -94,6 +94,35 @@ campaign.db                  ← SQLite: conversation, turns, tool log,
 - The database never overrides the files. If a file changes on disk, the next
   turn's context reads the new version — your manual edits always win.
 
+## Memory size limits (anti-bloat)
+
+Memory files grow — unbounded growth bloats the GM's context and buries fresh
+facts under old ones. Every file therefore has a **character budget**:
+
+| Files | Limit |
+|---|---|
+| `Characters/`, `Places/`, `Quests/` | 2 000 chars |
+| `Items/` | 1 500 chars |
+| `World/`, `Journal/` | 4 000 chars |
+| `Skills/` | 3 000 chars |
+| `Memories/sessions/` | 6 000 chars |
+| everything else (root files, `Notes/`…) | 3 000 chars |
+
+- A file's frontmatter `max_chars` **overrides** its directory rule (the
+  explorer shows a limit input under every file name; `Archive/` is exempt).
+- GM writes that would push a file over its limit are **refused** with
+  corrective instructions: sanitize first — keep important facts as bare facts
+  (drop the dialog context around them), consolidate duplicates, split the
+  overflow into a companion file, archive low-relevance details. Writes that
+  keep the file at or under its limit always pass, and your own edits in the
+  explorer are never capped (you can always raise the limit yourself).
+- Files at **90 %+** of their limit get flagged: a ⚠ in the file tree (amber;
+  red when over), a **File size watch** section in the GM's context, and a
+  state reminder during turns. The memory pass and the dream pass both
+  sanitize over-limit files.
+- The explorer opens files in **preview** by default and shows a char-count
+  row (`1 234 / 2 000 chars (62 %)`) with the limit input under the file name.
+
 ## GM tools (validated, auditable)
 
 The model never touches the filesystem or database directly. It calls tools;
@@ -117,7 +146,8 @@ turns are marked `interrupted` at startup; committed files/messages survive).
 ## Context & continuity
 
 Every turn the app assembles a **bounded context** (default 24k tokens):
-core GM instructions → calendar (Day N) & to-dos → premise → player character
+core GM instructions → calendar (Day N) & to-dos → file size watch → premise →
+player character
 → current location → quests & inventory → relevant memories (local keyword
 retrieval over the same files you see) → session summaries → recent
 conversation → skill catalog.
@@ -131,8 +161,9 @@ catalog and reads full skill files only when relevant.
 A user-triggered maintenance reflection over the campaign notebook: the model
 replays the memory files + the recent conversation, then audits time stamps
 ("Day N" vs. stale relative time), location, inventory, threads, to-dos,
-duplicates and contradictions — and repairs them with the same validated
-tools. Strict rules: **no invention** (rephrase / consolidate / re-stamp
+duplicates, contradictions and over-limit files — and repairs them with the
+same validated tools. Strict rules: **no invention** (rephrase / consolidate /
+re-stamp
 only), archive instead of delete, `Skills/` untouched, recency wins. It
 writes no narration, never touches the transcript, runs under the memory lock
 (409 while a turn is active), and finishes with a report: what was checked,
@@ -160,7 +191,7 @@ location panel and the per-turn GM-changes list.
 ## Testing
 
 ```bash
-.venv\Scripts\python -m pytest -q          # 159 unit/API tests, no network
+.venv\Scripts\python -m pytest -q          # 228 unit/API tests, no network
 .venv\Scripts\python tools\smoke_test.py   # end-to-end vs. a fake OpenAI server
 .venv\Scripts\python tools\real_model_test.py  # one real turn vs. local Strata
 ```
@@ -212,7 +243,7 @@ location panel and the per-turn GM-changes list.
 app/
   main.py            FastAPI routes, SSE streaming, static serving
   campaigns.py       campaign create/seed/state/export/import
-  memory_files.py    Markdown store: safe paths, atomic writes, versions, search, links
+  memory_files.py    Markdown store: safe paths, atomic writes, versions, search, links, char limits
   frontmatter.py     YAML frontmatter parse/render
   database.py        per-campaign SQLite: schema, migrations, turns, logs
   settings.py        config store + key masking
@@ -223,6 +254,6 @@ app/
   providers/         OpenAI-compatible chat + image adapters, graceful degradation
   static/            the frontend (index.html, styles.css, js/)
 tools/               fake LLM server, smoke test, real-model test
-tests/               159 pytest tests (no network required)
+tests/               228 pytest tests (no network required)
 data/                runtime state (settings.json + campaigns/) — gitignore-worthy
 ```

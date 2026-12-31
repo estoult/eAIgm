@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import frontmatter as fm_mod
 from .memory_files import (FileConflictError, MemoryError, PathSafetyError,
-                           slugify)
+                           char_limit, slugify)
 from .providers.images import ImageUnavailableError
 
 MAX_RESULT_CHARS = 24000
@@ -150,6 +150,16 @@ def _check_append_duplicates(existing: str, addition: str, path: str) -> None:
                 f"appear in {path} — this is a re-append of existing content and would "
                 f"duplicate it. Use mode='replace_section' for the section this belongs to, "
                 f"or append only genuinely new material.")
+
+
+def _strip_pasted_separator(content: str) -> str:
+    """Drop a stray leading '---' the model copies from read_memory_file's
+    response (the separator after the HASH line). Pasted back with the file
+    it would parse as an *empty* frontmatter block and end up doubled."""
+    text = content.lstrip()
+    if text.startswith("---\n---\n"):
+        text = text[4:]
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -377,18 +387,20 @@ class ToolExecutor:
         content = args["content"]
         if not isinstance(content, str):
             raise ToolError("content must be a string")
+        content = _strip_pasted_separator(content)
         fm_args = args.get("frontmatter")
         if fm_args is not None and not isinstance(fm_args, dict):
             raise ToolError("frontmatter must be an object")
+        parsed_fm, _ = fm_mod.parse(content)  # the content itself may carry frontmatter
         if fm_args:
             fm_args = dict(fm_args)
-            parsed_fm, _ = fm_mod.parse(content)
             fm_args.setdefault("created_at", _now())
             fm_args["updated_at"] = _now()
             if "id" not in fm_args and "id" not in parsed_fm:
                 fm_args["id"] = slugify(Path(path).stem)
+        cap = char_limit(path, {**parsed_fm, **(fm_args or {})})
         fr = self.store.create(path, content, author="gm", frontmatter=fm_args,
-                               turn_id=self.turn_id)
+                               turn_id=self.turn_id, max_chars=cap)
         return f"Created {fr.path} ({fr.size} bytes). Hash: {fr.hash}"
 
     async def _tool_update_memory_file(self, args: dict) -> str:
@@ -399,29 +411,38 @@ class ToolExecutor:
             raise ToolError("content must be a string")
         mode = (args.get("mode") or "replace").strip().lower()
         expected = args.get("expected_hash")
+        current = self.store.read(path)
+        cap = char_limit(path, current.frontmatter)  # size-limit enforcement
         if mode == "append":
-            current = self.store.read(path)
             _check_append_duplicates(current.content, content, path)
             fr = self.store.append(path, content, author="gm",
-                                   expected_hash=expected, turn_id=self.turn_id)
+                                   expected_hash=expected, turn_id=self.turn_id,
+                                   max_chars=cap)
         elif mode == "replace_section":
             _require(args, "section_heading")
             heading = args["section_heading"]
             if not isinstance(heading, str):
                 raise ToolError("section_heading must be a string")
             fr = self.store.replace_section(path, heading, content, author="gm",
-                                            expected_hash=expected, turn_id=self.turn_id)
+                                            expected_hash=expected, turn_id=self.turn_id,
+                                            max_chars=cap)
         elif mode == "replace":
-            # Safety: never silently drop existing frontmatter.
-            original = self.store.read(path)
-            if original.frontmatter and not fm_mod.parse(content)[0]:
-                ofm = dict(original.frontmatter)
-                ofm["updated_at"] = _now()
-                content = fm_mod.render(ofm, content if content.startswith("\n") else "\n" + content)
+            # Safety: never silently drop existing frontmatter — and never
+            # double it when the model pastes back content that opens with a
+            # stray '---' separator (read-response artifact) or its own fm.
+            text = _strip_pasted_separator(content)
+            if current.frontmatter:
+                if fm_mod.parse(text)[0]:
+                    content = self._stamp(text)       # pasted fm is kept
+                else:
+                    ofm = dict(current.frontmatter)
+                    ofm["updated_at"] = _now()
+                    content = fm_mod.render(ofm, text if text.startswith("\n") else "\n" + text)
             else:
-                content = self._stamp(content)
+                content = self._stamp(text)
             fr = self.store.write(path, content, author="gm",
-                                  expected_hash=expected, turn_id=self.turn_id)
+                                  expected_hash=expected, turn_id=self.turn_id,
+                                  max_chars=cap)
         else:
             raise ToolError(f"unknown mode: {mode}")
         return (f"Updated {fr.path} ({fr.size} bytes). "
@@ -521,7 +542,8 @@ class ToolExecutor:
         fm = {"id": f"skill-{slug}", "type": "skill", "name": name,
               "description": description, "tags": tags, "enabled": True, "version": 1,
               "created_at": _now(), "updated_at": _now()}
-        fr = self.store.create(path, content, author="gm", frontmatter=fm, turn_id=self.turn_id)
+        fr = self.store.create(path, content, author="gm", frontmatter=fm, turn_id=self.turn_id,
+                               max_chars=char_limit(path, fm))
         return f"Created skill {fr.path} (v1). Hash: {fr.hash}"
 
     async def _tool_update_skill(self, args: dict) -> str:
@@ -549,7 +571,8 @@ class ToolExecutor:
         new_text = fm_mod.render(fm, content if content is not None else current.body)
         fr = self.store.write(path, new_text, author="gm",
                               expected_hash=args.get("expected_hash"),
-                              op="skill-update", turn_id=self.turn_id)
+                              op="skill-update", turn_id=self.turn_id,
+                              max_chars=char_limit(path, current.frontmatter))
         return f"Updated skill {fr.path} to v{fm['version']}. Hash: {fr.hash}"
 
     async def _tool_archive_skill(self, args: dict) -> str:
