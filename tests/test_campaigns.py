@@ -142,3 +142,14 @@ def test_get_state_includes_day_and_todos(campaign):
                           frontmatter={"id": "todo", "type": "journal", "name": "To-do"})
     state = campaign.get_state()
     assert state["todos"] == ["Fix Pip's wrist"]
+
+
+def test_seed_pacing_skill_allows_world_initiative():
+    """The pacing skill must not brake story momentum: diagnosed from a live
+    save where the GM never initiated anything — 'never introduce events to
+    maintain momentum' left it with no mandate to move the world when the
+    player was passive. Momentum is not drama; the world may initiate."""
+    from app.campaigns import SEED_SKILLS
+    body = next(s["body"] for s in SEED_SKILLS if s["id"] == "skill-slow-pacing")
+    assert "the world may initiate" in body
+    assert "merely to maintain momentum" not in body

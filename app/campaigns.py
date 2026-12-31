@@ -42,7 +42,7 @@ SEED_SKILLS = [
 - Do not skip hours, days, journeys or transitions unless the player asks or the passage is genuinely uneventful.
 - Match the scale of the player's action: looking around a room is not a revelation, a quest or an encounter unless the situation justifies it.
 - Let ordinary moments exist. A quiet conversation or a familiar place can be narratively valuable on its own.
-- Never introduce quests or dramatic events merely to maintain momentum.
+- Never introduce quests or dramatic escalation merely for spectacle. But momentum is not drama: the world may initiate — a customer arrives, a letter comes, time passes, an NPC acts on their own agenda — even when the player is passive. A living world is not a rushed one.
 - Give NPCs their own lives: motivations, habits and limits independent of the player.
 - Preserve ambiguity; mysteries resolve only through player evidence or action.
 - Match response length to the significance of the moment; slow does not mean verbose.

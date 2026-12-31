@@ -253,3 +253,9 @@ def test_protocol_covers_file_size_rule():
 def test_protocol_forbids_renarration():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "Never re-narrate" in CORE_INSTRUCTIONS
+
+
+def test_protocol_has_story_momentum_section():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "Story momentum" in CORE_INSTRUCTIONS
+    assert "The world does not wait for the player" in CORE_INSTRUCTIONS
