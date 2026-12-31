@@ -105,6 +105,45 @@ async def test_error_messages_never_contain_the_secret():
     assert SECRET not in str(exc.value)
 
 
+# ---------------------------------------------------------------- reasoning_effort (thinking)
+
+async def test_reasoning_effort_sent_when_set():
+    seen: dict = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=plain_completion("ok"))
+
+    p = make_provider(handler, reasoning_effort="high")
+    await p.chat([{"role": "user", "content": "hi"}])
+    assert seen.get("reasoning_effort") == "high"
+
+
+async def test_reasoning_effort_omitted_when_unset():
+    seen: dict = {}
+
+    def handler(request):
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=plain_completion("ok"))
+
+    p = make_provider(handler)
+    await p.chat([{"role": "user", "content": "hi"}])
+    assert "reasoning_effort" not in seen
+
+
+async def test_reasoning_effort_degrades_when_rejected():
+    def handler(request):
+        body = json.loads(request.content)
+        if body.get("reasoning_effort"):
+            return httpx.Response(400, json={"error": {"message": "unsupported reasoning_effort"}})
+        return httpx.Response(200, json=plain_completion("ok without reasoning"))
+
+    p = make_provider(handler, reasoning_effort="xhigh")
+    result = await p.chat([{"role": "user", "content": "hi"}])
+    assert result.content == "ok without reasoning"
+    assert p.reasoning_degraded is True
+
+
 # ---------------------------------------------------------------- stream_chat()
 
 async def test_stream_accumulates_deltas_and_tool_calls():
@@ -269,3 +308,11 @@ def test_factories_respect_configuration():
     assert isinstance(make_image_provider({}), NullImageProvider)
     img = make_image_provider({"image": {"base_url": "https://api.test/v1", "model": "img"}})
     assert img.available is True
+
+
+def test_make_chat_provider_passes_reasoning_effort():
+    cfg = {"llm": {"base_url": "https://api.test/v1", "model": "m",
+                   "api" + "_key": "***", "reasoning_effort": "low"}}
+    provider = make_chat_provider(cfg)
+    assert provider is not None
+    assert provider.reasoning_effort == "low"

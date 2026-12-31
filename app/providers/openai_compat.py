@@ -28,7 +28,7 @@ class OpenAICompatChatProvider(ChatProvider):
     def __init__(self, base_url: str, api_key: str, model: str,
                  temperature: float = 0.7, max_tokens: int = 2048,
                  timeout: float = 180.0, supports_tools: bool = True,
-                 supports_stream: bool = True,
+                 supports_stream: bool = True, reasoning_effort: str = "",
                  client: httpx.AsyncClient | None = None):
         self.base_url = (base_url or "").rstrip("/")
         self.api_key = api_key or ""
@@ -38,8 +38,10 @@ class OpenAICompatChatProvider(ChatProvider):
         self.timeout = timeout
         self.supports_tools = supports_tools
         self.supports_stream = supports_stream
+        self.reasoning_effort = reasoning_effort or ""
         self._client = client
         self.tools_degraded = False  # set when the endpoint refused tool calls
+        self.reasoning_degraded = False  # set when the endpoint refused reasoning_effort
 
     # -- plumbing ---------------------------------------------------------------
 
@@ -64,6 +66,8 @@ class OpenAICompatChatProvider(ChatProvider):
             "max_tokens": max_tokens or self.max_tokens,
             "temperature": self.temperature if temperature is None else temperature,
         }
+        if self.reasoning_effort and not self.reasoning_degraded:
+            payload["reasoning_effort"] = self.reasoning_effort
         if tools:
             payload["tools"] = tools
         if stream:
@@ -132,6 +136,13 @@ class OpenAICompatChatProvider(ChatProvider):
                 self.tools_degraded = True
                 payload.pop("tools", None)
                 response = await self._post_with_retry(payload)
+        if response.status_code in (400, 422) and "reasoning_effort" in payload:
+            # Some endpoints reject an unsupported reasoning_effort value — degrade.
+            body = response.text.lower()
+            if "reasoning" in body or "effort" in body or "thinking" in body:
+                self.reasoning_degraded = True
+                payload.pop("reasoning_effort", None)
+                response = await self._post_with_retry(payload)
         return self._parse_non_stream(response)
 
     async def stream_chat(self, messages: list[dict], tools: list[dict] | None = None,
@@ -175,6 +186,15 @@ class OpenAICompatChatProvider(ChatProvider):
                         payload.pop("tools", None)
                         # fall through to a non-stream retry without tools
                         result = await self.chat(messages, None, max_tokens, temperature)
+                        if result.content and on_delta:
+                            on_delta(result.content)
+                        return result
+                    if (status in (400, 422) and payload.get("reasoning_effort")
+                            and any(w in body.lower() for w in ("reasoning", "effort", "thinking"))):
+                        # the endpoint rejected reasoning_effort — retry without it
+                        self.reasoning_degraded = True
+                        payload.pop("reasoning_effort", None)
+                        result = await self.chat(messages, tools, max_tokens, temperature)
                         if result.content and on_delta:
                             on_delta(result.content)
                         return result

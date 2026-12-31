@@ -1170,6 +1170,12 @@ function openSettings(onDone) {
   const llmBase = el("input", { type: "text", value: llm.base_url || "", placeholder: "https://strata.estoult.fr/v1" });
   const llmModel = el("input", { type: "text", value: llm.model || "", placeholder: "model identifier" });
   const llmKey = el("input", { type: "password", placeholder: llm.api_key_set ? `(kept: ${llm.api_key_masked || "set"}) — type to replace` : "not set" });
+  const llmThinking = el("select", {});
+  for (const [v, label] of [["", "Default (server/model)"], ["none", "None"], ["low", "Low"],
+                            ["medium", "Medium"], ["high", "High"], ["xhigh", "XHigh"]]) {
+    llmThinking.appendChild(el("option", { value: v, text: label }));
+  }
+  llmThinking.value = llm.reasoning_effort || "";
   const llmTemp = numInput(llm.temperature, "0.1");
   const llmMaxTokens = numInput(llm.max_tokens);
   const llmBudget = numInput(llm.context_budget);
@@ -1205,6 +1211,7 @@ function openSettings(onDone) {
         field("context_budget", "Context budget (tokens)", llmBudget, "0 = use context window"),
         field("context_window", "Context window override", llmWindow, "0 = auto"),
         field("request_timeout", "Request timeout (s)", llmTimeout),
+        field("thinking", "Thinking effort", llmThinking, "Sent to the provider as reasoning_effort. Default omits it; support depends on your server/model."),
         el("div", { class: "form-row" },
           el("label", {}, llmTools, " Supports tool calls"),
           el("label", {}, llmStream, " Supports streaming")))),
@@ -1256,6 +1263,7 @@ function openSettings(onDone) {
       context_budget: parseInt(llmBudget.value, 10) || 0,
       context_window: parseInt(llmWindow.value, 10) || 0,
       request_timeout: parseInt(llmTimeout.value, 10) || 180,
+      reasoning_effort: llmThinking.value,
       supports_tools: llmTools.checked, supports_stream: llmStream.checked,
     };
     if (keyOf(llmKey)) llmValues["api" + "_key"] = keyOf(llmKey);

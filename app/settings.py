@@ -19,6 +19,7 @@ DEFAULTS: dict = {
         "model": "",
         "temperature": 0.7,
         "max_tokens": 2048,
+        "reasoning_effort": "",        # thinking/reasoning effort ("" = omit; e.g. low/medium/high)
         "context_budget": 24000,       # tokens we allow ourselves to assemble
         "context_window": 0,           # 0 = auto/unknown; used only for reporting
         "request_timeout": 180,        # seconds per model request

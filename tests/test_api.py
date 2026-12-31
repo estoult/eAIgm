@@ -58,6 +58,14 @@ def test_settings_masked_roundtrip(client):
     assert TEST_KEY not in client.get("/api/settings").text
 
 
+def test_settings_reasoning_effort_roundtrip(client):
+    r = client.put("/api/settings",
+                   json={"section": "llm", "values": {"reasoning_effort": "high"}})
+    assert r.status_code == 200
+    assert r.json()["llm"]["reasoning_effort"] == "high"
+    assert client.get("/api/settings").json()["llm"]["reasoning_effort"] == "high"
+
+
 def test_settings_rejects_bad_section(client):
     r = client.put("/api/settings", json={"section": "nope", "values": {}})
     assert r.status_code == 400

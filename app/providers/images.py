@@ -112,6 +112,7 @@ def make_chat_provider(cfg: dict):
         timeout=llm.get("request_timeout", 180),
         supports_tools=bool(llm.get("supports_tools", True)),
         supports_stream=bool(llm.get("supports_stream", True)),
+        reasoning_effort=llm.get("reasoning_effort", ""),
     )
 
 
