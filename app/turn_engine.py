@@ -36,15 +36,19 @@ from .tools import TOOLS, ToolExecutor
 
 Emit = Callable[[dict], Awaitable[None]] | None
 
-# The narrator is READ-ONLY: it may inspect the notebook and skills and generate
-# illustrations, but it never writes canon files. The archivist pass records the
-# story into the notebook after every turn (orchestrated in main.py).
+# The narrator is READ-ONLY over canon: it inspects the notebook and skills and
+# generates illustrations, but never writes canon files. The archivist pass
+# records the story into the notebook after every turn (orchestrated in main.py).
+# Its ONE exception is the story-seeds staging file (Journal/seeds.md), where it
+# plants unspoken setups; the archivist promotes those into canon once spoken.
 _NARRATOR_READONLY_TOOLS = frozenset({
     "list_memory_files", "read_memory_file", "search_memory_files",
     "list_skills", "load_skill", "generate_image",
 })
+_NARRATOR_STAGING_TOOLS = frozenset({"write_seeds"})
 NARRATOR_TOOLS = [t for t in TOOLS
-                  if t.get("function", {}).get("name") in _NARRATOR_READONLY_TOOLS]
+                  if t.get("function", {}).get("name")
+                  in _NARRATOR_READONLY_TOOLS | _NARRATOR_STAGING_TOOLS]
 
 MESSAGE_SEP_RE = re.compile(r"^\s*-{3,}\s*$", re.M)
 

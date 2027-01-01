@@ -308,14 +308,16 @@ async def test_memory_pass_respects_config_toggle(campaign):
 
 # ---------------------------------------------------------------- narrator tools
 
-def test_narrator_tools_are_read_only():
-    """The narrator gets read-only tools: it can inspect the notebook and skills
-    and draw illustrations, but it can never write canon files — the archivist pass
-    records the story into the notebook after every turn."""
+def test_narrator_tools_are_readonly_over_canon_plus_seeds():
+    """The narrator is read-only over canon: it inspects the notebook and skills and
+    draws illustrations, and its ONE writable file is the story-seeds staging ground.
+    It never writes canon files — the archivist pass records the story into the
+    notebook after every turn."""
     from app.turn_engine import NARRATOR_TOOLS
     names = {t["function"]["name"] for t in NARRATOR_TOOLS}
     assert names == {"list_memory_files", "read_memory_file", "search_memory_files",
-                     "list_skills", "load_skill", "generate_image"}
+                     "list_skills", "load_skill", "generate_image", "write_seeds"}
+    # Canon-writing tools stay excluded; only the seeds staging file is writable.
     for write_tool in ("create_memory_file", "update_memory_file", "move_memory_file",
                        "archive_memory_file", "delete_memory_file", "set_frontmatter",
                        "advance_day", "create_skill", "update_skill", "archive_skill"):

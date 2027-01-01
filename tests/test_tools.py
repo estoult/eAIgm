@@ -457,3 +457,52 @@ async def test_gm_create_with_pasted_separator_strips_it(executor, campaign):
     fr = campaign.store.read("Characters/moth2.md")
     assert fr.frontmatter.get("id") == "moth2"
     assert fr.body.lstrip().startswith("# Moth2")
+
+
+# ------------------------------------------------------------- story seeds
+
+async def test_write_seeds_creates_staging_file(executor, campaign):
+    result, ok = await call(executor, "write_seeds",
+                            content="- A stranger may ask about the dark vial.")
+    assert ok
+    assert "Planted" in result
+    fr = campaign.store.read("Journal/seeds.md")
+    assert fr.frontmatter.get("type") == "staging"
+    assert fr.frontmatter.get("id") == "seeds"
+    assert "A stranger may ask about the dark vial." in fr.body
+
+
+async def test_write_seeds_appends_additional_seeds(executor, campaign):
+    await call(executor, "write_seeds", content="- First seed.")
+    result, ok = await call(executor, "write_seeds", content="- Second seed.")
+    assert ok
+    body = campaign.store.read("Journal/seeds.md").body
+    assert "First seed." in body and "Second seed." in body
+
+
+async def test_write_seeds_replace_rewrites_file(executor, campaign):
+    await call(executor, "write_seeds", content="- Old seed.")
+    result, ok = await call(executor, "write_seeds",
+                            content="- Fresh start.", mode="replace")
+    assert ok
+    body = campaign.store.read("Journal/seeds.md").body
+    assert "Fresh start." in body
+    assert "Old seed." not in body
+
+
+async def test_write_seeds_rejects_empty_content(executor):
+    result, ok = await call(executor, "write_seeds", content="")
+    assert not ok
+    assert "missing required argument" in result
+
+
+async def test_write_seeds_rejects_bad_mode(executor):
+    result, ok = await call(executor, "write_seeds", content="- x", mode="nope")
+    assert not ok
+    assert "mode" in result
+
+
+async def test_write_seeds_is_attributed_to_gm(executor, campaign):
+    await call(executor, "write_seeds", content="- A seed.")
+    changes = campaign.db.changes()
+    assert any(c["author"] == "gm" and c["path"] == "Journal/seeds.md" for c in changes)

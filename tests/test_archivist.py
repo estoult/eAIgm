@@ -16,6 +16,15 @@ def tool_call(name, args, call_id="tc1"):
     return ToolCall(id=call_id, name=name, arguments=json.dumps(args))
 
 
+def test_archivist_system_covers_the_seed_lifecycle():
+    """The archivist promotes spoken seeds into canon and prunes stale ones."""
+    from app.archivist import ARCHIVIST_SYSTEM
+    low = ARCHIVIST_SYSTEM.lower()
+    assert "journal/seeds.md" in low
+    assert "promote" in low
+    assert "prune" in low
+
+
 async def test_archivist_sees_the_notebook_and_conversation(campaign):
     campaign.store.create("Journal/threads.md",
                           "# Threads\n\n## Old news\n\n- something happened this afternoon\n",

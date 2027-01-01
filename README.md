@@ -158,8 +158,11 @@ catalog and reads full skill files only when relevant.
 ## The archivist (📜 automatic memory pass)
 
 Every clean turn ends with an **archivist** pass — a second, bounded LLM call
-that owns the campaign notebook. The narrator is **read-only** (it reads skills
-and writes the story); the archivist is the **only writer**. It replays the
+that owns the campaign notebook. The narrator is **read-only** over canon (it
+reads skills and writes the story); its one writable file is the **story seeds**
+staging ground (`Journal/seeds.md`) — unspoken setups it plants to draw on when a
+scene settles, so a passive player always gets a slight window of action instead
+of a dead-end. The archivist is the **only writer** of canon. It replays the
 memory files + the recent conversation, **records** what the story just
 established (characters, places, items, plot beats, threads, to-dos, the day,
 the location), then **sanitizes**: time stamps ("Day N" vs. stale relative

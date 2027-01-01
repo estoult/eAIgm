@@ -281,3 +281,20 @@ def test_protocol_ends_on_scene_closure_not_a_new_scene():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "Close the scene you are in" in CORE_INSTRUCTIONS
     assert "do not open the next one" in CORE_INSTRUCTIONS
+
+
+def test_protocol_guarantees_a_window_of_action():
+    """The passive-player dead-end fix: a turn must never close on pure
+    atmosphere with nothing for the player to seize."""
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "window of action" in CORE_INSTRUCTIONS
+    assert "closed door with no handle" in CORE_INSTRUCTIONS
+    assert "passive player must never face an empty field" in CORE_INSTRUCTIONS
+
+
+def test_story_seeds_section_present():
+    """The narrator's one writable file is the story-seeds staging ground."""
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "# Story seeds" in CORE_INSTRUCTIONS
+    assert "Journal/seeds.md" in CORE_INSTRUCTIONS
+    assert "write_seeds" in CORE_INSTRUCTIONS

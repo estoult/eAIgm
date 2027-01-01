@@ -163,6 +163,32 @@ def _strip_pasted_separator(content: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# Story seeds — the narrator's staging file
+# ---------------------------------------------------------------------------
+# The narrator is read-only over canon, but it may plant unspoken story setups
+# here (Journal/seeds.md): imagined developments not yet told to the player.
+# The archivist promotes a seed into the notebook once the story has spoken it.
+
+SEEDS_PATH = "Journal/seeds.md"
+
+_SEEDS_TEMPLATE = """---
+id: seeds
+type: staging
+title: Story Seeds
+tags: [staging, narrator]
+---
+
+# Story Seeds
+
+Unspoken setups the narrator is staging — not canon, not yet told to the player.
+Plant a seed when you imagine a development that is not ready to appear; draw on
+planted seeds to bring the next situation to the player's doorstep when a scene
+settles. The archivist promotes a seed into the notebook once the story has
+spoken it, and prunes the stale ones — keep each seed to a line or two.
+"""
+
+
+# ---------------------------------------------------------------------------
 # Tool schemas (OpenAI function-calling format)
 # ---------------------------------------------------------------------------
 
@@ -285,6 +311,13 @@ TOOLS: list[dict] = [
             "entity_path": {"type": "string", "description": "Memory file this image belongs to (e.g. a place)."},
             "size": {"type": "string"},
         }, "required": ["prompt"]}}},
+    {"type": "function", "function": {
+        "name": "write_seeds",
+        "description": "Plant or update STORY SEEDS in Journal/seeds.md — the staging file for unspoken setups, and the ONLY file the narrator writes. A seed is an imagined development not yet told to the player (a stranger's arrival, a rumor brewing, a loose end to return to) — NOT canon. Plant a seed when you imagine something before it is ready; when a scene settles and you must bring the next situation to the player's doorstep, draw on a planted seed instead of fading to atmosphere. The archivist promotes a spoken seed into the notebook and prunes stale ones. mode='append' (default) adds seeds; mode='replace' rewrites the whole file.",
+        "parameters": {"type": "object", "properties": {
+            "content": {"type": "string", "description": "Seed markdown — a line or two per seed."},
+            "mode": {"type": "string", "enum": ["append", "replace"], "description": "append (default) plants new seeds; replace rewrites the seed file."},
+        }, "required": ["content"]}}},
 ]
 
 TOOL_NAMES = {t["function"]["name"] for t in TOOLS}
@@ -490,6 +523,35 @@ class ToolExecutor:
         new_day = self.campaign.advance_day(days, author="gm")
         return (f"Day {new_day}. Stamp the notes you touch with 'Day {new_day}' — "
                 f"never relative words ('this afternoon', 'tomorrow') that go stale.")
+
+    async def _tool_write_seeds(self, args: dict) -> str:
+        """The narrator's one writable file: the story-seeds staging ground."""
+        _require(args, "content")
+        content = args["content"]
+        if not isinstance(content, str):
+            raise ToolError("content must be a string")
+        mode = (args.get("mode") or "append").strip().lower()
+        if mode not in ("append", "replace"):
+            raise ToolError("mode must be 'append' or 'replace'")
+        path = SEEDS_PATH
+        cap = char_limit(path)
+        if not self.store.exists(path):
+            body = (content if mode == "replace"
+                    else _SEEDS_TEMPLATE + "\n" + content.strip() + "\n")
+            fr = self.store.create(path, body, author="gm",
+                                   turn_id=self.turn_id, max_chars=cap)
+            verb = "Rewrote" if mode == "replace" else "Planted"
+        elif mode == "replace":
+            fr = self.store.write(path, content, author="gm",
+                                  turn_id=self.turn_id, max_chars=cap)
+            verb = "Rewrote"
+        else:
+            fr = self.store.append(path, content, author="gm",
+                                   turn_id=self.turn_id, max_chars=cap)
+            verb = "Planted"
+        return (f"{verb} story seeds — {fr.path} ({fr.size} bytes). Hash: {fr.hash}. "
+                f"Seeds are staging, not canon: the archivist promotes a seed into "
+                f"the notebook once the story has spoken it.")
 
     # -- skill tools ---------------------------------------------------------------
 

@@ -41,6 +41,7 @@ ARCHIVIST_SYSTEM = """You are the Archivist of a persistent text RPG campaign. Y
    - LOCATION: campaign.md current_location must match where the story actually is now.
    - INVENTORY (Items/): items that changed hands or were resolved (a note delivered, a remedy consumed) must show it — truthful owner/quantity and a clear resolved status; stale stock notes updated.
    - THREADS & TODO: Journal/threads.md holds the CURRENT state of each thread (not a replay log of every beat); actionable commitments live in Journal/todo.md as '- [ ]' items (ticked '- [x]' when done).
+   - SEEDS: Journal/seeds.md is staging — unspoken setups the narrator imagined, not canon, not yet told to the player. If the story has now introduced a planted seed, promote it: record its substance in the right canon file (character, place, item or thread) and remove it from the seed list. Prune seeds that are stale, resolved, or no longer relevant. Never promote a seed the narration has not actually established.
    - DUPLICATES: repeated sections, near-identical bullets, variant headings — consolidate to one canonical version (recency wins).
    - ONE RECORD PER ENTITY: two files covering the same character, place or item — merge into the canonical one and archive the duplicate.
    - CONTRADICTIONS: between files, or between a file and the story — the most recent story evidence wins; fix the file.
