@@ -506,3 +506,30 @@ async def test_write_seeds_is_attributed_to_gm(executor, campaign):
     await call(executor, "write_seeds", content="- A seed.")
     changes = campaign.db.changes()
     assert any(c["author"] == "gm" and c["path"] == "Journal/seeds.md" for c in changes)
+
+
+async def test_write_seeds_remove_aborts_a_branch(executor, campaign):
+    await call(executor, "write_seeds", content="- A stranger may ask about the vial.")
+    await call(executor, "write_seeds", content="- Henrik returns tomorrow.")
+    result, ok = await call(executor, "write_seeds",
+                            content="stranger may ask about the vial", mode="remove")
+    assert ok
+    assert "Removed seed" in result
+    body = campaign.store.read("Journal/seeds.md").body
+    assert "stranger" not in body
+    assert "Henrik returns tomorrow." in body
+
+
+async def test_write_seeds_remove_no_match_lists_seeds(executor, campaign):
+    await call(executor, "write_seeds", content="- The real seed.")
+    result, ok = await call(executor, "write_seeds",
+                            content="nonexistent thing", mode="remove")
+    assert not ok
+    assert "No seed matches" in result
+    assert "The real seed." in result  # the listing helps the narrator retry
+
+
+async def test_write_seeds_remove_on_missing_file_errors(executor):
+    result, ok = await call(executor, "write_seeds", content="x", mode="remove")
+    assert not ok
+    assert "does not exist" in result

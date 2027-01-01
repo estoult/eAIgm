@@ -188,6 +188,35 @@ spoken it, and prunes the stale ones — keep each seed to a line or two.
 """
 
 
+def _remove_seed(text: str, target: str) -> tuple[str | None, str]:
+    """Drop the seed entry matching *target* (case-insensitive substring, either
+    direction) from the staging file. Returns (removed_line, new_text); removed
+    is None when nothing matches, leaving *text* untouched."""
+    tgt = re.sub(r"\s+", " ", target).strip().casefold()
+    if not tgt:
+        return None, text
+    kept: list[str] = []
+    removed: str | None = None
+    for line in text.split("\n"):
+        s = line.strip()
+        if removed is None and (s.startswith("- ") or s.startswith("* ")):
+            body = re.sub(r"\s+", " ", s[2:].strip()).casefold()
+            if tgt in body or body in tgt:
+                removed = s
+                continue
+        kept.append(line)
+    if removed is None:
+        return None, text
+    return removed, re.sub(r"\n{3,}", "\n\n", "\n".join(kept))
+
+
+def _seeds_listing(text: str) -> str:
+    """The planted seed lines, for a helpful not-found error."""
+    seeds = [l.strip() for l in text.split("\n")
+             if l.strip().startswith(("- ", "* "))]
+    return "\n".join(seeds) if seeds else "(no seeds planted yet)"
+
+
 # ---------------------------------------------------------------------------
 # Tool schemas (OpenAI function-calling format)
 # ---------------------------------------------------------------------------
@@ -313,10 +342,10 @@ TOOLS: list[dict] = [
         }, "required": ["prompt"]}}},
     {"type": "function", "function": {
         "name": "write_seeds",
-        "description": "Plant or update STORY SEEDS in Journal/seeds.md — the staging file for unspoken setups, and the ONLY file the narrator writes. A seed is an imagined development not yet told to the player (a stranger's arrival, a rumor brewing, a loose end to return to) — NOT canon. Plant a seed when you imagine something before it is ready; when a scene settles and you must bring the next situation to the player's doorstep, draw on a planted seed instead of fading to atmosphere. The archivist promotes a spoken seed into the notebook and prunes stale ones. mode='append' (default) adds seeds; mode='replace' rewrites the whole file.",
+        "description": "Plant, update or remove STORY SEEDS in Journal/seeds.md — the staging file for unspoken setups, and the ONLY file the narrator writes. A seed is an imagined development not yet told to the player (a stranger's arrival, a rumor brewing, a loose end to return to) — NOT canon. Plant a seed when you imagine something before it is ready; when a scene settles and you must bring the next situation to the player's doorstep, draw on a planted seed instead of fading to atmosphere. When the player's actions cancel a seed (a decision that closes the branch it pointed at), remove it so it cannot resurface. The archivist promotes a spoken seed into the notebook and prunes stale ones. Modes: 'append' (default) adds seeds as list items; 'replace' rewrites the whole file; 'remove' deletes the seed entry matching 'content' (abort a branch).",
         "parameters": {"type": "object", "properties": {
             "content": {"type": "string", "description": "Seed markdown — a line or two per seed."},
-            "mode": {"type": "string", "enum": ["append", "replace"], "description": "append (default) plants new seeds; replace rewrites the seed file."},
+            "mode": {"type": "string", "enum": ["append", "replace", "remove"], "description": "append (default) plants new seeds; replace rewrites the seed file; remove deletes the seed matching 'content'."},
         }, "required": ["content"]}}},
 ]
 
@@ -531,11 +560,13 @@ class ToolExecutor:
         if not isinstance(content, str):
             raise ToolError("content must be a string")
         mode = (args.get("mode") or "append").strip().lower()
-        if mode not in ("append", "replace"):
-            raise ToolError("mode must be 'append' or 'replace'")
+        if mode not in ("append", "replace", "remove"):
+            raise ToolError("mode must be 'append', 'replace' or 'remove'")
         path = SEEDS_PATH
         cap = char_limit(path)
         if not self.store.exists(path):
+            if mode == "remove":
+                raise ToolError("the seed file does not exist yet — nothing to remove")
             body = (content if mode == "replace"
                     else _SEEDS_TEMPLATE + "\n" + content.strip() + "\n")
             fr = self.store.create(path, body, author="gm",
@@ -545,6 +576,18 @@ class ToolExecutor:
             fr = self.store.write(path, content, author="gm",
                                   turn_id=self.turn_id, max_chars=cap)
             verb = "Rewrote"
+        elif mode == "remove":
+            current = self.store.read(path)
+            removed, new_text = _remove_seed(current.content, content)
+            if removed is None:
+                raise ToolError(
+                    f"No seed matches {content!r}. Planted seeds:\n"
+                    f"{_seeds_listing(current.content)}\n"
+                    f"Match the exact seed text, or use mode='replace' to rewrite it.")
+            fr = self.store.write(path, new_text, author="gm",
+                                  turn_id=self.turn_id, max_chars=cap)
+            return (f"Removed seed ({removed}) — that branch is aborted. "
+                    f"{fr.path} ({fr.size} bytes). Hash: {fr.hash}.")
         else:
             fr = self.store.append(path, content, author="gm",
                                    turn_id=self.turn_id, max_chars=cap)

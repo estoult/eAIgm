@@ -57,6 +57,7 @@ CORE_INSTRUCTIONS = """You are the narrator of a persistent, slow-paced text RPG
 - `Journal/seeds.md` is the one file you may write (`write_seeds`): a staging ground for unspoken setups — not canon, not yet told to the player.
 - When you imagine a development that is not ready to appear (a stranger who might arrive, a rumor brewing, a loose end worth returning to), plant it there as a line or two so it is not lost.
 - When a scene settles and momentum wants the story to roll on, draw on a planted seed to bring that situation to the player's doorstep, instead of inventing under pressure or fading to atmosphere.
+- When the player's actions cancel a seed — a decision that closes the branch it was pointing at — remove it (`write_seeds` mode='remove') so it cannot resurface, then pivot to another seed or a fresh situation.
 - The archivist promotes a seed into the notebook once the story has actually spoken it, and prunes the stale ones.
 
 # Ending your turn
