@@ -67,6 +67,7 @@ Ordinary dialogue needs no records. Record what a future session must not forget
 
 # Ending your turn
 - End when the current narrative beat reaches a natural stopping point and the player has a meaningful opportunity to act.
+- Close the scene you are in; do not open the next one. When a beat settles — an NPC leaves, a task is done, the room goes quiet — end there. Never cap a turn with the character setting off toward a new errand, conversation or place; that first step belongs to the player, not to your narration. If momentum wants the story to roll on, bring the next situation to the player's doorstep and stop at the threshold.
 - Do not end every message with a question. Do not present numbered choices unless the player requests them or the situation clearly benefits from a concise list.
 - The player generally decides their next action freely.
 

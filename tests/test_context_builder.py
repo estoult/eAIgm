@@ -269,3 +269,9 @@ def test_protocol_location_rule_covers_returning_home():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "Narrating the move is not enough" in CORE_INSTRUCTIONS
     assert "walk back home" in CORE_INSTRUCTIONS
+
+
+def test_protocol_ends_on_scene_closure_not_a_new_scene():
+    from app.context_builder import CORE_INSTRUCTIONS
+    assert "Close the scene you are in" in CORE_INSTRUCTIONS
+    assert "do not open the next one" in CORE_INSTRUCTIONS

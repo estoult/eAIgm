@@ -250,11 +250,12 @@ class OpenAICompatChatProvider(ChatProvider):
                 if usage:
                     tokens_in = int(usage.get("prompt_tokens") or tokens_in)
                     tokens_out = int(usage.get("completion_tokens") or tokens_out)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            # The stream died mid-flight (stalled inference, dropped
-            # connection): surface it as a ProviderError so the engine fails
-            # the turn cleanly instead of the task dying with a bare httpx
-            # error and the turn row stuck 'running'.
+        except (httpx.HTTPError, httpx.StreamError) as exc:
+            # The stream died mid-flight: stalled inference, a dropped
+            # connection, or the server closing the stream after hitting its
+            # token cap. StreamClosed/StreamConsumed descend from StreamError
+            # -> RuntimeError (NOT TransportError), so they must be caught
+            # explicitly or a raw httpx error leaks out as "Turn failed:".
             raise ProviderError(
                 _sanitize(f"stream interrupted: {exc}", self.api_key), transient=True)
         finally:

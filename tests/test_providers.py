@@ -234,6 +234,41 @@ async def test_stream_wraps_midflight_failure_as_provider_error():
     assert "stream interrupted" in str(exc.value)
 
 
+class _ClosedStreamResponse:
+    """A 200 streamed response whose iterator raises httpx.StreamClosed — what a
+    server looks like when it closes the connection after hitting its token cap."""
+    status_code = 200
+
+    async def aiter_lines(self):
+        raise httpx.StreamClosed()
+        yield ""  # pragma: no cover — makes this an async generator
+
+    async def aclose(self):
+        pass
+
+
+class _ClosedStreamClient:
+    def build_request(self, method, url, **kwargs):
+        return httpx.Request(method, url)
+
+    async def send(self, request, stream=True):
+        return _ClosedStreamResponse()
+
+    async def aclose(self):
+        pass
+
+
+async def test_stream_closed_is_wrapped_not_leaked():
+    """A closed-stream httpx.StreamClosed must surface as a transient ProviderError,
+    never leak raw to the turn engine as 'Turn failed: StreamClosed'."""
+    p = openai_compat.OpenAICompatChatProvider(
+        "https://api.test/v1", SECRET, "m", client=_ClosedStreamClient())
+    with pytest.raises(ProviderError) as exc:
+        await p.stream_chat([{"role": "user", "content": "hi"}])
+    assert exc.value.transient is True
+    assert "stream interrupted" in str(exc.value)
+
+
 # ---------------------------------------------------------------- test_connection()
 
 async def test_connection_test_reports_models():
