@@ -117,9 +117,8 @@ facts under old ones. Every file therefore has a **character budget**:
   keep the file at or under its limit always pass, and your own edits in the
   explorer are never capped (you can always raise the limit yourself).
 - Files at **90 %+** of their limit get flagged: a ⚠ in the file tree (amber;
-  red when over), a **File size watch** section in the GM's context, and a
-  state reminder during turns. The memory pass and the dream pass both
-  sanitize over-limit files.
+  red when over). A **File size watch** section lists them in context, and the
+  archivist sanitizes over-limit files after every turn.
 - The explorer opens files in **preview** by default and shows a char-count
   row (`1 234 / 2 000 chars (62 %)`) with the limit input under the file name.
 
@@ -156,18 +155,21 @@ oldest first, and after N messages (default 24) a session summary is generated
 into `Memories/sessions/`. Skills load on demand: the GM sees a compact
 catalog and reads full skill files only when relevant.
 
-## Coherence dream pass (🌙 Dream)
+## The archivist (📜 automatic memory pass)
 
-A user-triggered maintenance reflection over the campaign notebook: the model
-replays the memory files + the recent conversation, then audits time stamps
-("Day N" vs. stale relative time), location, inventory, threads, to-dos,
-duplicates, contradictions and over-limit files — and repairs them with the
-same validated tools. Strict rules: **no invention** (rephrase / consolidate /
-re-stamp
-only), archive instead of delete, `Skills/` untouched, recency wins. It
-writes no narration, never touches the transcript, runs under the memory lock
-(409 while a turn is active), and finishes with a report: what was checked,
-what changed and why.
+Every clean turn ends with an **archivist** pass — a second, bounded LLM call
+that owns the campaign notebook. The narrator is **read-only** (it reads skills
+and writes the story); the archivist is the **only writer**. It replays the
+memory files + the recent conversation, **records** what the story just
+established (characters, places, items, plot beats, threads, to-dos, the day,
+the location), then **sanitizes**: time stamps ("Day N" vs. stale relative
+time), location, inventory, threads, to-dos, duplicates, contradictions and
+over-limit files — repairing with the validated campaign tools. Strict rules:
+**record only what the story established — never invent**; archive instead of
+delete; `Skills/` untouched; recency wins. It runs automatically and is
+**non-fatal** (a failed pass never breaks a completed turn), writes no
+narration, never touches the transcript, and runs under the memory lock (409
+while a turn is active). A manual `/archivist` endpoint remains for debugging.
 
 ## Image generation (optional)
 
@@ -191,7 +193,7 @@ location panel and the per-turn GM-changes list.
 ## Testing
 
 ```bash
-.venv\Scripts\python -m pytest -q          # 244 unit/API tests, no network
+.venv\Scripts\python -m pytest -q          # 246 unit/API tests, no network
 .venv\Scripts\python tools\smoke_test.py   # end-to-end vs. a fake OpenAI server
 .venv\Scripts\python tools\real_model_test.py  # one real turn vs. local Strata
 ```
@@ -254,6 +256,6 @@ app/
   providers/         OpenAI-compatible chat + image adapters, graceful degradation
   static/            the frontend (index.html, styles.css, js/)
 tools/               fake LLM server, smoke test, real-model test
-tests/               244 pytest tests (no network required)
+tests/               246 pytest tests (no network required)
 data/                runtime state (settings.json + campaigns/) — gitignore-worthy
 ```

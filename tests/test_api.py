@@ -246,6 +246,36 @@ def test_turn_streams_and_persists(client, slug, monkeypatch):
     assert r.status_code == 200  # would be 409 if the turn lock were still held
 
 
+def test_archivist_records_automatically_after_turn(client, slug, monkeypatch):
+    """The narrator is read-only: the automatic archivist pass after the turn is
+    what writes the story into the notebook. Scripted flow: the narrator
+    narrates, then the archivist records a character, then reports done."""
+    from app.providers.base import ToolCall
+    tc = ToolCall(id="d1", name="create_memory_file", arguments=json.dumps({
+        "path": "Characters/lamplighter.md",
+        "content": "# The Lamplighter\n\nShe lights the lamps at dusk.\n",
+        "frontmatter": {"type": "character", "name": "The Lamplighter"}}))
+    provider = ScriptedProvider([
+        ChatResult(content="You spot a lamplighter on the corner."),  # narrator
+        ChatResult(content="", tool_calls=[tc]),                     # archivist records
+        ChatResult(content="Recorded the lamplighter."),             # archivist report
+    ])
+    monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
+    monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
+
+    with client.stream("POST", f"/api/campaigns/{slug}/turns",
+                       json={"text": "I look toward the corner."}) as r:
+        body = r.read().decode()
+
+    assert "event: done" in body
+    # the archivist phase ran after the turn (its per-iteration events are in-stream)
+    assert "archivist_status" in body
+    # the automatic archivist recorded the character the narrator described
+    r = client.get(f"/api/campaigns/{slug}/file",
+                   params={"path": "Characters/lamplighter.md"})
+    assert r.status_code == 200
+
+
 def test_turn_tool_call_visible_in_events(client, slug, monkeypatch):
     from app.providers.base import ToolCall
     tc = ToolCall(id="c1", name="create_memory_file", arguments=json.dumps({
@@ -323,14 +353,14 @@ def test_retry_rejected_while_busy(client, slug):
         set_turn_state(slug, "idle")
 
 
-# ---------------------------------------------------------------- dream pass
+# ---------------------------------------------------------------- archivist pass
 
-def test_dream_streams_report(client, slug, monkeypatch):
+def test_archivist_streams_report(client, slug, monkeypatch):
     provider = ScriptedProvider([ChatResult(content="All coherent. No changes.")])
     monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: provider)
     monkeypatch.setattr("app.main.make_image_provider", lambda cfg: NullImageProvider())
 
-    with client.stream("POST", f"/api/campaigns/{slug}/dream", json={}) as r:
+    with client.stream("POST", f"/api/campaigns/{slug}/archivist", json={}) as r:
         assert r.status_code == 200
         body = r.read().decode()
     assert "event: done" in body
@@ -338,21 +368,21 @@ def test_dream_streams_report(client, slug, monkeypatch):
     assert done["status"] == "complete"
     assert done["report"] == "All coherent. No changes."
     assert client.get(f"/api/campaigns/{slug}/turn-state").json()["state"] == "idle"
-    # the dream never touches the transcript
+    # the archivist never touches the transcript
     assert client.get(f"/api/campaigns/{slug}/messages").json()["messages"] == []
 
 
-def test_dream_without_provider_is_rejected(client, slug):
-    r = client.post(f"/api/campaigns/{slug}/dream", json={})
+def test_archivist_without_provider_is_rejected(client, slug):
+    r = client.post(f"/api/campaigns/{slug}/archivist", json={})
     assert r.status_code == 400
     assert "Settings" in r.json()["detail"]
 
 
-def test_dream_busy_conflict(client, slug, monkeypatch):
+def test_archivist_busy_conflict(client, slug, monkeypatch):
     monkeypatch.setattr("app.main.make_chat_provider", lambda cfg: ScriptedProvider([]))
     set_turn_state(slug, "generating")
     try:
-        r = client.post(f"/api/campaigns/{slug}/dream", json={})
+        r = client.post(f"/api/campaigns/{slug}/archivist", json={})
         assert r.status_code == 409
         assert r.json()["detail"]["error"] == "turn_active"
     finally:

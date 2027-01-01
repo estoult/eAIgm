@@ -1,7 +1,7 @@
 /* An Evolving AI Game Master — frontend application logic.
    Vanilla JS, no build step. Talks to the local FastAPI backend via js/api.js. */
 
-import { api, streamTurn, retryTurn, runDream } from "./api.js";
+import { api, streamTurn, retryTurn } from "./api.js";
 
 /* ============================== state ============================== */
 
@@ -189,7 +189,6 @@ function bindGlobalEvents() {
   });
   $("#btnDeleteCampaign").addEventListener("click", deleteCampaignFlow);
   $("#btnSettings").addEventListener("click", () => openSettings());
-  $("#btnDream").addEventListener("click", runDreamPass);
 
   // collapsible panels
   document.querySelectorAll(".collapse-btn").forEach((btn) => {
@@ -386,52 +385,6 @@ function renderTodo(todos, quests) {
       el("span", { class: "todo-box", text: "⚑" }),
       el("span", { text: q.name })));
   }
-}
-
-/* ============================== dream pass ============================== */
-
-async function runDreamPass() {
-  if (!S.slug) return toast("Create or select a campaign first", "error");
-  if (S.busy) return toast("The GM is active — dream again once it's done", "error");
-  const btn = $("#btnDream");
-  btn.disabled = true;
-  setBusy(true);
-  showTurnStatus("🌙 Dreaming — auditing the campaign notebook for coherence…");
-  let result = null;
-  try {
-    result = await runDream(S.slug, {
-      onEvent: (event, data) => {
-        if (event === "dream_status") {
-          showTurnStatus(`🌙 Dreaming — coherence pass, iteration ${data.iteration}/${data.max_iterations}…`);
-        }
-      },
-      onError: (message) => showTurnStatus(message, "error"),
-    });
-  } catch (err) {
-    showTurnStatus(err.message, "error");
-    toast(err.message, "error");
-  } finally {
-    btn.disabled = false;
-    setBusy(false);
-    showTurnStatus("");
-    await refreshAll();
-  }
-  if (result && result.status === "complete") showDreamReport(result);
-  else if (result && result.status === "cancelled") toast("Dream pass cancelled.", "info");
-}
-
-function showDreamReport(res) {
-  const meta = `${res.iterations} iteration${res.iterations === 1 ? "" : "s"} · `
-    + `${res.tool_calls} tool call${res.tool_calls === 1 ? "" : "s"} · `
-    + `${res.tokens_in}↑ / ${res.tokens_out}↓ tokens`;
-  const { close } = openModal({
-    title: "🌙 Dream pass — coherence report",
-    wide: true,
-    body: el("div", { class: "dream-report" },
-      el("div", { class: "dream-meta", text: meta }),
-      el("div", { class: "dream-body", html: mdToHtml(res.report || "(the pass produced no report)") })),
-    footer: [el("button", { class: "primary-btn", text: "Close", onclick: () => close() })],
-  });
 }
 
 /* ============================== markdown ============================== */
@@ -667,12 +620,19 @@ function turnStreamHandlers() {
     onDelta: appendStreamingDelta,
     onEvent: (event, data) => {
       if (event === "status") {
-        const labels = {
-          generating: "The GM is narrating…",
-          applying_changes: "Applying campaign memory changes…",
-          error_recovery: "Transient error — retrying…",
-        };
-        showTurnStatus(labels[data.state] || "");
+        if (data.mode === "archivist") {
+          // Automatic archivist phase: recording the story + sanitizing the notebook.
+          showTurnStatus("📜 Archivist — recording the story into the notebook…");
+        } else {
+          const labels = {
+            generating: "The GM is narrating…",
+            applying_changes: "Applying campaign memory changes…",
+            error_recovery: "Transient error — retrying…",
+          };
+          showTurnStatus(labels[data.state] || "");
+        }
+      } else if (event === "archivist_status") {
+        showTurnStatus(`📜 Archivist — iteration ${data.iteration}/${data.max_iterations}…`);
       } else if (event === "message") {
         endStreamMessage();
         S.messages.push(data);

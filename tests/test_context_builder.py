@@ -139,12 +139,14 @@ def test_narration_voice_second_person():
     assert "by name or in the third person" in CORE_INSTRUCTIONS
 
 
-def test_memory_protocol_present(campaign):
+def test_narrator_role_is_read_only(campaign):
     messages, _ = build(campaign)
     system = messages[0]["content"]
-    assert "Memory protocol" in system
-    for token in ("LOCATION", "PEOPLE", "THINGS", "SKILLS"):
-        assert token in system
+    assert "narrator (read-only)" in system
+    assert "NEVER edit files" in system
+    assert "the archivist" in system
+    # the old end-of-turn write checklist is gone — the archivist owns memory now
+    assert "Memory protocol" not in system
 
 
 def test_state_reminders_on_fresh_campaign(campaign):
@@ -197,16 +199,19 @@ def test_day_and_todo_in_deterministic_state(campaign):
 def test_calendar_instructions_present():
     from app.context_builder import CORE_INSTRUCTIONS
     assert "# Calendar & time" in CORE_INSTRUCTIONS
-    assert "advance_day" in CORE_INSTRUCTIONS
+    assert "the archivist advances the calendar" in CORE_INSTRUCTIONS
     assert "Day N" in CORE_INSTRUCTIONS
-    assert "one night is one day" in CORE_INSTRUCTIONS
+    assert "night is one day" in CORE_INSTRUCTIONS
+    # the narrator narrates time; it no longer calls advance_day itself
+    assert "advance_day" not in CORE_INSTRUCTIONS
 
 
 def test_protocol_covers_todo_items_and_calendar(campaign):
     system = build(campaign)[0][0]["content"]
     assert "Journal/todo.md" in system
     assert "- [ ]" in system
-    assert "CALENDAR" in system
+    # time is narrated by the GM and recorded by the archivist
+    assert "the archivist advances the calendar" in system
 
 
 def test_state_reminder_when_day_missing(campaign):
@@ -236,18 +241,21 @@ def test_file_size_watch_and_state_section(campaign):
     assert "Characters/pip.md" in system
 
 
-def test_state_reminder_when_files_over_cap(campaign):
+def test_state_reminders_never_instruct_writes(campaign):
+    """The narrator is read-only — state reminders inform, they never tell it to
+    create/update/sanitize files. Memory upkeep is the archivist's job now."""
     from app.context_builder import state_reminders
     campaign.store.create("Characters/pip.md", "# Pip\n\n" + "x" * 2400,
                           frontmatter={"id": "pip", "type": "character"})
     reminders = state_reminders(campaign, campaign.store)
-    assert any("Characters/pip.md" in r and "sanitize" in r.lower() for r in reminders)
+    assert not any("sanitize" in r.lower() for r in reminders)
+    assert not any("set_frontmatter" in r for r in reminders)
 
 
-def test_protocol_covers_file_size_rule():
+def test_narrator_has_no_file_size_rule():
+    # file-size sanitizing moved to the archivist; the read-only narrator has none
     from app.context_builder import CORE_INSTRUCTIONS
-    assert "FILE SIZE" in CORE_INSTRUCTIONS
-    assert "sanitize" in CORE_INSTRUCTIONS.lower()
+    assert "FILE SIZE" not in CORE_INSTRUCTIONS
 
 
 def test_protocol_forbids_renarration():
@@ -261,14 +269,12 @@ def test_protocol_has_story_momentum_section():
     assert "The world does not wait for the player" in CORE_INSTRUCTIONS
 
 
-def test_protocol_location_rule_covers_returning_home():
-    """The turn-15 failure: the GM narrated Kaede walking back to the shop but
-    never set current_location (it still pointed at the guild). The protocol
-    must state that narrating a move is not enough — including a walk back to
-    an already-recorded place, even within the same day."""
+def test_narrator_narrates_location_for_the_archivist():
+    """The turn-15 failure: the GM narrated Kaede walking home but never set
+    current_location. The narrator is read-only now — it narrates where the
+    scene settles, and the archivist records the location."""
     from app.context_builder import CORE_INSTRUCTIONS
-    assert "Narrating the move is not enough" in CORE_INSTRUCTIONS
-    assert "walk back home" in CORE_INSTRUCTIONS
+    assert "narrate where the scene ends up" in CORE_INSTRUCTIONS
 
 
 def test_protocol_ends_on_scene_closure_not_a_new_scene():

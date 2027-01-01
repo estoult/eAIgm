@@ -147,7 +147,7 @@ export async function retryTurn(slug, messageId, handlers = {}) {
                      { message_id: messageId }, handlers);
 }
 
-/** Run a coherence dream pass and stream its progress + report. */
-export async function runDream(slug, handlers = {}) {
-  return _streamPost(`/api/campaigns/${enc(slug)}/dream`, {}, handlers);
+/** Run a coherence archivist pass and stream its progress + report. */
+export async function runArchivist(slug, handlers = {}) {
+  return _streamPost(`/api/campaigns/${enc(slug)}/archivist`, {}, handlers);
 }

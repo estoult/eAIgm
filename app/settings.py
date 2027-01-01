@@ -36,7 +36,12 @@ DEFAULTS: dict = {
         "max_iterations": 8,           # model iterations per turn
         "max_tool_calls": 24,          # total tool calls per turn
         "retry_delay": 2.0,            # seconds before retrying a transient provider error
-        "memory_pass": True,           # bounded housekeeping pass for turns that used no tools
+        "memory_pass": True,           # (legacy — the archivist pass owns memory upkeep since the narrator/archivist split)
+    },
+    "archivist": {
+        "temperature": 0.3,            # low = accurate: the archivist transcribes the story, it never invents
+        "max_iterations": 12,          # bounded tool iterations per archivist pass
+        "recent_messages": 40,         # transcript tail the archivist reads to integrate + audit
     },
     "context": {
         "recent_messages_min": 8,      # never trim below this many recent messages

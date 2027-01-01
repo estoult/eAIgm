@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .campaigns import CampaignService
-from .dream import DreamPass
+from .archivist import ArchivistPass
 from .memory_files import (FileConflictError, FileExistsError, MemoryError,
                            PathSafetyError)
 from .paths import ensure_data_dir
@@ -46,12 +46,12 @@ async def lifespan(app: FastAPI):
     app.state.settings = SettingsStore()
     app.state.service = service
     app.state.engines = {}
-    app.state.dreams = {}
+    app.state.archivists = {}
     yield
     for engine in list(app.state.engines.values()):
         engine.cancel()
-    for dream in list(app.state.dreams.values()):
-        dream.cancel()
+    for archivist in list(app.state.archivists.values()):
+        archivist.cancel()
 
 
 app = FastAPI(title="An Evolving AI Game Master", version=__version__, lifespan=lifespan)
@@ -288,6 +288,21 @@ def _turn_stream_response(request: Request, slug: str, run_kwargs: dict) -> Stre
         async def runner() -> None:
             try:
                 result = await engine.run(**run_kwargs, emit=emit)
+                # Automatic archivist phase: the narrator is READ-ONLY, so THIS is
+                # where the story gets recorded into the notebook and the
+                # notebook gets sanitized. Non-fatal — the narration is already
+                # persisted, so an archivist failure must never turn a completed turn
+                # into an error. Only runs after a clean turn (nothing new to
+                # record after an error or a cancellation).
+                if isinstance(result, dict) and result.get("status") == "complete":
+                    archivist = ArchivistPass(campaign, provider, image_provider, cfg)
+                    request.app.state.archivists[slug] = archivist
+                    try:
+                        await archivist.run(emit=emit)
+                    except Exception:  # noqa: BLE001
+                        pass  # best-effort sanitizing; the turn itself stands
+                    finally:
+                        request.app.state.archivists.pop(slug, None)
                 await queue.put({"event": "done", "data": result})
             except TurnBusy as exc:
                 await queue.put({"event": "error", "data": {"message": str(exc)}})
@@ -362,9 +377,9 @@ async def cancel_turn(request: Request, slug: str):
     if engine is not None:
         engine.cancel()
         return {"ok": True}
-    dream = getattr(request.app.state, "dreams", {}).get(slug)
-    if dream is not None:
-        dream.cancel()
+    archivist = getattr(request.app.state, "archivists", {}).get(slug)
+    if archivist is not None:
+        archivist.cancel()
         return {"ok": True}
     return {"ok": False, "detail": "No active turn for this campaign"}
 
@@ -375,9 +390,9 @@ def turn_state(request: Request, slug: str):
         return {"state": campaign.db.turn_state}
 
 
-@app.post("/api/campaigns/{slug}/dream")
-async def dream_pass(request: Request, slug: str, body: dict):
-    """Coherence dream pass: a bounded LLM reflection that audits and repairs
+@app.post("/api/campaigns/{slug}/archivist")
+async def archivist_pass(request: Request, slug: str, body: dict):
+    """Coherence archivist pass: a bounded LLM reflection that audits and repairs
     the campaign notebook (time stamps, location, inventory, threads, to-dos,
     duplicates). No player turn, no transcript writes — the output is a report
     plus file changes, streamed over SSE like a turn."""
@@ -395,8 +410,8 @@ async def dream_pass(request: Request, slug: str, body: dict):
             "No LLM configured. Open Settings and provide the API base URL and model "
             "(and API key if the endpoint requires one)."))
     image_provider = make_image_provider(cfg)
-    dream = DreamPass(campaign, provider, image_provider, cfg)
-    request.app.state.dreams[slug] = dream
+    archivist = ArchivistPass(campaign, provider, image_provider, cfg)
+    request.app.state.archivists[slug] = archivist
 
     async def event_stream():
         queue: asyncio.Queue = asyncio.Queue()
@@ -406,7 +421,7 @@ async def dream_pass(request: Request, slug: str, body: dict):
 
         async def runner() -> None:
             try:
-                result = await dream.run(emit=emit)
+                result = await archivist.run(emit=emit)
                 await queue.put({"event": "done", "data": result})
             except TurnBusy as exc:
                 await queue.put({"event": "error", "data": {"message": str(exc)}})
@@ -414,7 +429,7 @@ async def dream_pass(request: Request, slug: str, body: dict):
                 raise
             except Exception as exc:  # noqa: BLE001
                 await queue.put({"event": "error",
-                                 "data": {"message": f"Dream pass failed: "
+                                 "data": {"message": f"Archivist pass failed: "
                                                      f"{type(exc).__name__}: {exc}"}})
             finally:
                 await queue.put(None)
@@ -430,7 +445,7 @@ async def dream_pass(request: Request, slug: str, body: dict):
             # Client disconnected (or stream ended): stop the pass if still running.
             if not task.done():
                 task.cancel()
-            request.app.state.dreams.pop(slug, None)
+            request.app.state.archivists.pop(slug, None)
             campaign.close()
 
     return StreamingResponse(

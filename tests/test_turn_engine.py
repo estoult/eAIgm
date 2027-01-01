@@ -263,37 +263,6 @@ async def test_tool_limit_forces_final(campaign):
 
 # ---------------------------------------------------------------- memory pass
 
-async def test_memory_pass_covers_drifted_turn(campaign):
-    """A completed turn with zero tool calls gets the housekeeping pass."""
-    tc = ToolCall(id="mp1", name="create_memory_file", arguments=json.dumps({
-        "path": "Places/the-drowned-anchor.md",
-        "content": "# The Drowned Anchor\n\nA tavern with a stubborn stove.\n",
-        "frontmatter": {"type": "place", "name": "The Drowned Anchor"}}))
-    provider = ScriptedProvider([
-        ChatResult(content="You enter the tavern and order wine."),  # main narration
-        ChatResult(content="", tool_calls=[tc]),                     # memory pass
-        ChatResult(content="NONE"),                                  # pass finished
-    ])
-    eng = engine(campaign, [], provider=provider)
-    events = EventCollector()
-    result = await eng.run("I enter the tavern.", emit=events)
-    assert result["status"] == "complete"
-    assert result["tool_calls"] == 1
-    assert campaign.store.exists("Places/the-drowned-anchor.md")
-    # the pass prose never reaches the transcript — only the narration does
-    gm_msgs = [m for m in campaign.db.messages() if m["role"] == "gm"]
-    assert [m["content"] for m in gm_msgs] == ["You enter the tavern and order wine."]
-    # the pass prompt was actually sent as the last user message of the
-    # first housekeeping call (calls[1]; calls[0] is the main narration stream)
-    first_hk_call = provider.calls[1]["messages"]
-    assert first_hk_call[-1]["role"] == "user"
-    assert "end-of-turn memory check" in first_hk_call[-1]["content"]
-    # UI saw the housekeeping state and the tool event
-    assert any(e["data"].get("state") == "applying_changes"
-               for e in events.events if e["event"] == "status")
-    assert events.of("tool")[0]["name"] == "create_memory_file"
-
-
 async def test_memory_pass_skipped_when_tools_used(campaign):
     tc = ToolCall(id="c1", name="read_memory_file",
                   arguments=json.dumps({"path": "World/premise.md"}))
@@ -337,21 +306,20 @@ async def test_memory_pass_respects_config_toggle(campaign):
     assert not campaign.store.exists("Places/x.md")
 
 
-async def test_memory_pass_tools_are_audited(campaign):
-    tc = ToolCall(id="mp1", name="create_memory_file", arguments=json.dumps({
-        "path": "Journal/threads.md", "content": "- The unexplained tally.\n",
-        "frontmatter": {"id": "threads", "type": "journal"}}))
-    provider = ScriptedProvider([
-        ChatResult(content="You notice the ledger."),
-        ChatResult(content="", tool_calls=[tc]),
-        ChatResult(content="NONE"),
-    ])
-    eng = engine(campaign, [], provider=provider)
-    result = await eng.run("I inspect the ledger.")
-    rows = campaign.db.tool_calls_for_turn(result["turn_id"])
-    assert len(rows) == 1
-    assert rows[0]["name"] == "create_memory_file" and rows[0]["ok"] == 1
-    assert campaign.store.exists("Journal/threads.md")
+# ---------------------------------------------------------------- narrator tools
+
+def test_narrator_tools_are_read_only():
+    """The narrator gets read-only tools: it can inspect the notebook and skills
+    and draw illustrations, but it can never write canon files — the archivist pass
+    records the story into the notebook after every turn."""
+    from app.turn_engine import NARRATOR_TOOLS
+    names = {t["function"]["name"] for t in NARRATOR_TOOLS}
+    assert names == {"list_memory_files", "read_memory_file", "search_memory_files",
+                     "list_skills", "load_skill", "generate_image"}
+    for write_tool in ("create_memory_file", "update_memory_file", "move_memory_file",
+                       "archive_memory_file", "delete_memory_file", "set_frontmatter",
+                       "advance_day", "create_skill", "update_skill", "archive_skill"):
+        assert write_tool not in names
 
 
 # ---------------------------------------------------------------- failures & recovery

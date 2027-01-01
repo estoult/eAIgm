@@ -36,22 +36,17 @@ from .tools import TOOLS, ToolExecutor
 
 Emit = Callable[[dict], Awaitable[None]] | None
 
-MESSAGE_SEP_RE = re.compile(r"^\s*-{3,}\s*$", re.M)
+# The narrator is READ-ONLY: it may inspect the notebook and skills and generate
+# illustrations, but it never writes canon files. The archivist pass records the
+# story into the notebook after every turn (orchestrated in main.py).
+_NARRATOR_READONLY_TOOLS = frozenset({
+    "list_memory_files", "read_memory_file", "search_memory_files",
+    "list_skills", "load_skill", "generate_image",
+})
+NARRATOR_TOOLS = [t for t in TOOLS
+                  if t.get("function", {}).get("name") in _NARRATOR_READONLY_TOOLS]
 
-MEMORY_PASS_PROMPT = (
-    "[system] Your narration for this turn is complete and has been recorded. "
-    "Now run the end-of-turn memory check. Review the Memory protocol checklist "
-    "(LOCATION, PEOPLE, THINGS, COMMITMENTS & MYSTERIES, WORLD STATE, SKILLS, CALENDAR, FILE SIZE) "
-    "against everything that just happened in your narration. If any memory file "
-    "should change — a place visited or altered, an NPC introduced or changed, an "
-    "item gained, lost, resolved or changed hands, a promise or mystery opened, a "
-    "to-do added or ticked, stock or world state changed — apply the updates now "
-    "with your tools: replace_section for sections whose state evolved, append only "
-    "for genuinely new material — never re-append content that already exists. If the "
-    "story crossed a night or skipped time, call advance_day and stamp the notes you "
-    "touch with 'Day N' instead of relative words that go stale. If and only if "
-    "nothing in the persistent world state changed, reply with exactly: NONE"
-)
+MESSAGE_SEP_RE = re.compile(r"^\s*-{3,}\s*$", re.M)
 
 
 class TurnBusy(Exception):
@@ -122,7 +117,6 @@ class TurnEngine:
         self.max_tool_calls = int(turn_cfg.get("max_tool_calls", 24))
         self.retry_delay = float(turn_cfg.get("retry_delay", 2.0))
         self.max_transient_retries = 2
-        self.memory_pass = bool(turn_cfg.get("memory_pass", True))
         self._cancel = asyncio.Event()
 
     def cancel(self) -> None:
@@ -172,7 +166,7 @@ class TurnEngine:
 
             builder = ContextBuilder(self.campaign, self.cfg)
             llm_messages, _report = builder.build()
-            tools = TOOLS if getattr(self.provider, "supports_tools", True) else None
+            tools = NARRATOR_TOOLS if getattr(self.provider, "supports_tools", True) else None
             tools_enabled = tools is not None
 
             final_content: str | None = None
@@ -390,24 +384,6 @@ class TurnEngine:
                                             "data": {"id": mid, "role": "gm",
                                                      "kind": "narrative", "content": part}})
 
-            # End-of-turn memory housekeeping: when a completed turn used no
-            # tools, the model has drifted out of notebook-keeping mode. Put
-            # the Memory protocol checklist in front of it once more — bounded,
-            # and never allowed to break the completed turn.
-            if (status == "complete" and final_content and tool_calls_total == 0
-                    and tools_enabled and self.memory_pass
-                    and not self._cancel.is_set()):
-                db.set_turn_state("applying_changes")
-                await _safe_emit(emit, {"event": "status",
-                                        "data": {"state": "applying_changes",
-                                                 "turn_id": turn_id}})
-                hk_calls, tin, tout, seq = await self._memory_pass(
-                    llm_messages, tools, turn_id, db, seq, emit)
-                tool_calls_total += hk_calls
-                tokens_in += tin
-                tokens_out += tout
-                db.set_turn_state("generating")
-
             if status == "error":
                 db.add_message("system", "error", f"The GM turn failed: {error}", turn_id)
                 await _safe_emit(emit, {"event": "error", "data": {"message": str(error)}})
@@ -458,69 +434,6 @@ class TurnEngine:
             db.set_turn_state("idle")
             self._cancel.clear()
             await _safe_emit(emit, {"event": "status", "data": {"state": "idle"}})
-
-    async def _memory_pass(self, llm_messages: list[dict], tools, turn_id: int,
-                           db, seq: int, emit: Emit) -> tuple[int, int, int, int]:
-        """Bounded end-of-turn housekeeping for turns that used no tools.
-
-        After the first exploratory turn the model can drift into pure
-        narration and stop maintaining the notebook. This pass puts the
-        Memory protocol checklist back in front of it at the exact decision
-        point. Its own prose is never shown to the player — only the tool
-        effects (file changes) persist. Any failure is swallowed: housekeeping
-        must never break a completed turn.
-        """
-        hk_messages = list(llm_messages) + [
-            {"role": "user", "content": MEMORY_PASS_PROMPT}]
-        executor = ToolExecutor(self.campaign, self.image_provider, turn_id)
-        executed: set[str] = set()
-        calls = tin = tout = 0
-        for _round in range(3):
-            if self._cancel.is_set():
-                break
-            try:
-                result = await self.provider.chat(hk_messages, tools=tools)
-            except Exception:
-                break
-            tin += getattr(result, "tokens_in", 0) or 0
-            tout += getattr(result, "tokens_out", 0) or 0
-            if not result.tool_calls:
-                break  # "NONE" (or anything else): nothing to persist, content discarded
-            normalized = []
-            assistant_calls = []
-            for i, raw in enumerate(result.tool_calls):
-                call_id = raw.id or f"mp_{turn_id}_{calls + i + 1}"
-                normalized.append((call_id, raw.name, raw.arguments))
-                assistant_calls.append({"id": call_id, "type": "function",
-                                        "function": {"name": raw.name,
-                                                     "arguments": raw.arguments or "{}"}})
-            hk_messages.append({"role": "assistant",
-                                "content": result.content or None,
-                                "tool_calls": assistant_calls})
-            for call_id, name, arguments in normalized:
-                if call_id in executed:
-                    tool_result, ok = "[duplicate tool call ignored]", True
-                elif calls >= self.max_tool_calls:
-                    tool_result, ok = "[not executed: turn limits reached]", False
-                else:
-                    try:
-                        args = json.loads(arguments) if (arguments or "").strip() else {}
-                        if not isinstance(args, dict):
-                            raise ValueError("arguments must be a JSON object")
-                    except (ValueError, TypeError):
-                        tool_result, ok = "Error: arguments are not valid JSON object", False
-                    else:
-                        calls += 1
-                        executed.add(call_id)
-                        tool_result, ok = await executor.execute(name, args)
-                seq += 1
-                db.add_tool_call(turn_id, seq, call_id, name, arguments, tool_result, ok)
-                await _safe_emit(emit, {"event": "tool",
-                                        "data": {"name": name, "ok": ok,
-                                                 "detail": tool_result[:200]}})
-                hk_messages.append({"role": "tool", "tool_call_id": call_id,
-                                    "content": tool_result})
-        return calls, tin, tout, seq
 
     async def _force_final(self, llm_messages: list[dict]):
         """Last-resort call to obtain a final narrative without tools."""

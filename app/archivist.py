@@ -1,10 +1,10 @@
-"""The coherence dream pass: a bounded LLM reflection over campaign memory.
+"""The coherence archivist pass: a bounded LLM reflection over campaign memory.
 
-Adapted from artificial-dreaming-style memory hygiene: the model replays what
-the campaign "knows" (the memory files + the recent conversation), finds
+Memory-hygiene reflection: the archivist replays what
+the campaign "knows" (the memory files + the recent conversation), records what the latest story beat established, and finds
 incoherences — stale relative time, a wrong location, superseded items,
 duplicated or contradictory notes, missing calendar stamps — and repairs them
-with the same validated tools the GM uses. Strict rules: no invention (only
+with the validated campaign-file tools. Strict rules: no invention (only
 rephrase, consolidate, re-stamp, move or remove what the story established),
 no deletion (archive instead), Skills/ untouched, recency wins conflicts.
 
@@ -31,10 +31,11 @@ MAX_TRANSCRIPT_CHARS = 20000   # recent conversation tail included
 CANON_DIRS = ("World", "Characters", "Items", "Places", "Journal",
               "Memories/sessions")
 
-DREAM_SYSTEM = """You are running a coherence maintenance pass ("a dream") over a persistent text RPG campaign. You are NOT the Game Master right now and you write no narration. Your job is hygiene over the campaign notebook (the memory files below):
+ARCHIVIST_SYSTEM = """You are the Archivist of a persistent text RPG campaign. You run automatically after every scene. The narrator has just written a new story beat and is READ-ONLY: it never edits files, it only writes the story. You are the only writer of the campaign notebook (the memory files below): record what the story has now established, then keep the notebook clean. Work in this order:
 
-1. REPLAY — read the recent conversation and the campaign state; understand what is actually true in the story now.
-2. AUDIT — check the memory files against it:
+1. REPLAY — read the recent conversation and the campaign notebook; understand what is actually true in the story now, and what the notebook is missing or has stale.
+2. RECORD — write into the notebook everything the narrator explicitly established that is NOT yet recorded: a new or changed character, place or item; a plot beat; a thread opened, advanced or resolved; a to-do added or ticked off; the day advancing; the current location; stock or world-state changes. Record ONLY what the story actually stated — you are a transcriber and organizer, never an inventor. Never add facts, names, items or events the narration did not establish.
+3. SANITIZE — check the memory files against the story:
    - TIME: relative words that go stale ("this morning", "today", "tomorrow", "the next beat") must become "Day N" stamps (the calendar is campaign.md frontmatter `day`, shown below). Headings like "(this afternoon)" are wrong once the day moved on.
    - CALENDAR: campaign.md must carry a `day` field. Never invent time travel: only fix what the story actually shows.
    - LOCATION: campaign.md current_location must match where the story actually is now.
@@ -44,10 +45,10 @@ DREAM_SYSTEM = """You are running a coherence maintenance pass ("a dream") over 
    - ONE RECORD PER ENTITY: two files covering the same character, place or item — merge into the canonical one and archive the duplicate.
    - CONTRADICTIONS: between files, or between a file and the story — the most recent story evidence wins; fix the file.
    - SIZE: files over their char limit (the File size watch below lists them) must be sanitized — keep important facts as bare facts (drop the dialog context around them), consolidate duplicates, split overflow into companion files, archive low-relevance details. Shrinking is the goal; never pad or invent to fill space.
-3. REPAIR — apply fixes with your tools (update_memory_file, set_frontmatter, archive_memory_file…). Small, targeted edits. NEVER invent new lore, names or events: only rephrase, consolidate, re-stamp, move or remove what the story already established. When in doubt, keep it and report it.
-4. REPORT — finish with a short Markdown report: what you checked, what you changed (one line per change with its reason), and anything you found but deliberately left alone.
+4. REPAIR — apply what you recorded and fixed with your tools (create_memory_file, update_memory_file, set_frontmatter, archive_memory_file…). Small, targeted edits. When in doubt about a fact, keep it and report it.
+5. REPORT — finish with a short Markdown report: what you recorded, what you changed (one line per change with its reason), and anything you found but deliberately left alone.
 
-Hard rules: never delete files (archive instead); never touch Skills/; preserve established facts, names and causality exactly; if everything is already coherent, change nothing and say so."""
+Hard rules: record only what the story established — never invent lore, names or events; never delete files (archive instead); never touch Skills/; preserve established facts, names and causality exactly; if the story added nothing new and everything is already coherent, change nothing and say so."""
 
 
 async def _safe_emit(emit: Emit, event: dict) -> None:
@@ -59,7 +60,7 @@ async def _safe_emit(emit: Emit, event: dict) -> None:
         pass  # a broken SSE consumer must not kill the pass
 
 
-class DreamPass:
+class ArchivistPass:
     """One bounded coherence pass over the campaign notebook."""
 
     def __init__(self, campaign, chat_provider, image_provider=None, cfg: dict | None = None):
@@ -67,11 +68,14 @@ class DreamPass:
         self.provider = chat_provider
         self.image_provider = image_provider
         cfg = cfg if isinstance(cfg, dict) else {}
-        dream_cfg = cfg.get("dream", {})
+        archivist_cfg = cfg.get("archivist", {})
         turn_cfg = cfg.get("turn", {})
-        self.max_iterations = max(1, int(dream_cfg.get("max_iterations", 12)))
+        self.max_iterations = max(1, int(archivist_cfg.get("max_iterations", 12)))
         self.max_tool_calls = max(1, int(turn_cfg.get("max_tool_calls", 24)))
-        self.recent_messages = max(5, int(dream_cfg.get("recent_messages", 40)))
+        self.recent_messages = max(5, int(archivist_cfg.get("recent_messages", 40)))
+        # The archivist transcribes and sanitizes — accuracy over creativity. Low
+        # temperature keeps it from inventing facts the story never stated.
+        self.temperature = float(archivist_cfg.get("temperature", 0.3))
         self._cancel = asyncio.Event()
 
     def cancel(self) -> None:
@@ -136,7 +140,7 @@ class DreamPass:
             lines = [f"- {w['path']} — {w['chars']}/{w['max_chars']} chars ({w['pct']}%)"
                      for w in watch]
             header += "\n\n# File size watch\n\n" + "\n".join(lines)
-        system = (DREAM_SYSTEM + "\n\n" + header
+        system = (ARCHIVIST_SYSTEM + "\n\n" + header
                   + "\n\n# Campaign notebook (authoritative files)\n\n"
                   + self._notebook())
         user = ("# Recent conversation (most recent last)\n\n" + self._transcript()
@@ -165,7 +169,7 @@ class DreamPass:
         try:
             db.set_turn_state("generating")
             await _safe_emit(emit, {"event": "status",
-                                    "data": {"state": "generating", "mode": "dream"}})
+                                    "data": {"state": "generating", "mode": "archivist"}})
             messages = self._context()
             tools = TOOLS if getattr(self.provider, "supports_tools", False) else None
             tools_enabled = tools is not None
@@ -180,7 +184,8 @@ class DreamPass:
                 if iterations >= self.max_iterations:
                     # Out of tool iterations: force one final report, tools off.
                     try:
-                        final = await self.provider.chat(messages, tools=None)
+                        final = await self.provider.chat(messages, tools=None,
+                                                         temperature=self.temperature)
                     except ProviderError as exc:
                         status, error = "error", str(exc)
                         break
@@ -191,11 +196,12 @@ class DreamPass:
                     break
 
                 iterations += 1
-                await _safe_emit(emit, {"event": "dream_status",
+                await _safe_emit(emit, {"event": "archivist_status",
                                         "data": {"iteration": iterations,
                                                  "max_iterations": self.max_iterations}})
                 try:
-                    result = await self.provider.chat(messages, tools=tools)
+                    result = await self.provider.chat(messages, tools=tools,
+                                                      temperature=self.temperature)
                 except ProviderError as exc:
                     status, error = "error", str(exc)
                     break
@@ -213,7 +219,7 @@ class DreamPass:
                 normalized = []
                 assistant_calls = []
                 for i, raw in enumerate(result.tool_calls):
-                    call_id = raw.id or f"dream_{iterations}_{i + 1}"
+                    call_id = raw.id or f"archivist_{iterations}_{i + 1}"
                     normalized.append((call_id, raw.name, raw.arguments))
                     assistant_calls.append({"id": call_id, "type": "function",
                                             "function": {"name": raw.name,
@@ -236,7 +242,7 @@ class DreamPass:
                     if self._cancel.is_set():
                         break
                     if over_limit:
-                        tool_result, ok = "[not executed: dream tool limit reached]", False
+                        tool_result, ok = "[not executed: archivist tool limit reached]", False
                     elif call_id in executed_ids:
                         tool_result, ok = "[duplicate tool call ignored]", True
                     else:
@@ -258,13 +264,13 @@ class DreamPass:
 
                 if over_limit:
                     messages.append({"role": "user",
-                                     "content": "[system] Dream tool limit reached. "
+                                     "content": "[system] Archivist tool limit reached. "
                                                 "Write your report now; do not call tools."})
                     tools = None
                     tools_enabled = False
 
             await _safe_emit(emit, {"event": "status",
-                                    "data": {"state": status, "mode": "dream"}})
+                                    "data": {"state": status, "mode": "archivist"}})
         finally:
             db.set_turn_state("idle")
             self._cancel.clear()
