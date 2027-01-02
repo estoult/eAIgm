@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .conventions import render_template
 from .database import CampaignDB, utcnow
 from .memory_files import MemoryStore, slugify
 from .paths import campaigns_dir as default_campaigns_dir
@@ -332,7 +333,8 @@ class CampaignService:
 
         desc = character_description.strip() or "_No description yet._"
         store.create("Characters/player.md",
-                     f"# {character_name}\n\n## Description\n\n{desc}\n",
+                     render_template("Characters/player.md", character_name,
+                                     fills={"Appearance": desc}),
                      author="system",
                      frontmatter={"id": "player", "type": "character", "name": character_name,
                                   "created_at": created, "updated_at": created})

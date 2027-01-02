@@ -18,6 +18,7 @@ import asyncio
 import json
 from typing import Awaitable, Callable
 
+from .conventions import conventions_rule
 from .context_builder import file_size_watch
 from .providers.base import ProviderError
 from .tools import TOOLS, ToolExecutor
@@ -50,6 +51,11 @@ ARCHIVIST_SYSTEM = """You are the Archivist of a persistent text RPG campaign. Y
 5. REPORT — finish with a short Markdown report: what you recorded, what you changed (one line per change with its reason), and anything you found but deliberately left alone.
 
 Hard rules: record only what the story established — never invent lore, names or events; never delete files (archive instead); never touch Skills/; preserve established facts, names and causality exactly; if the story added nothing new and everything is already coherent, change nothing and say so."""
+
+# Standard section conventions (app/conventions.py) — appended so the archivist
+# writes new entity content into, and reorganizes existing prose into, consistent
+# sections (Characters/Places/Items). Single source of truth: conventions.py.
+ARCHIVIST_SYSTEM = ARCHIVIST_SYSTEM + "\n\n" + conventions_rule()
 
 
 async def _safe_emit(emit: Emit, event: dict) -> None:

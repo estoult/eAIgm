@@ -14,6 +14,9 @@ def test_create_seeds_campaign_files(service, campaign):
     player = campaign.store.read("Characters/player.md")
     assert player.frontmatter["id"] == "player"
     assert player.frontmatter["name"] == "Aria"
+    # the player sheet follows the character-section conventions
+    for section in ("## Appearance", "## Personality", "## Relationships", "## Threads"):
+        assert section in player.body
     skill = campaign.store.read("Skills/slow-narrative-pacing.md")
     assert skill.frontmatter["type"] == "skill"
     assert skill.frontmatter["enabled"] is True

@@ -245,7 +245,7 @@ TOOLS: list[dict] = [
         }, "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "create_memory_file",
-        "description": "Create a new memory file (Markdown). Give entity files a stable frontmatter 'id' and 'type' (character, place, item, quest, world, skill, ...). Links between files use [[id]] or [[path]]. Fails if the file exists — update it instead.",
+        "description": "Create a new memory file (Markdown). Give entity files a stable frontmatter 'id' and 'type' (character, place, item, quest, world, skill, ...). Organize entity files into their standard sections — Characters/: Appearance, Personality, Relationships, Threads; Places/: Description, Points of Interest, Inhabitants, Secrets; Items/: Description, Properties, Ownership, Status. Links between files use [[id]] or [[path]]. Fails if the file exists — update it instead.",
         "parameters": {"type": "object", "properties": {
             "path": {"type": "string", "description": "e.g. 'Characters/elena.md'."},
             "content": {"type": "string", "description": "Markdown body (frontmatter optional; prefer the frontmatter argument)."},
