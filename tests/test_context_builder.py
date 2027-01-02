@@ -290,6 +290,7 @@ def test_protocol_guarantees_a_window_of_action():
     assert "window of action" in CORE_INSTRUCTIONS
     assert "closed door with no handle" in CORE_INSTRUCTIONS
     assert "passive player must never face an empty field" in CORE_INSTRUCTIONS
+    assert "quiet scene is still a scene with an opening" in CORE_INSTRUCTIONS
 
 
 def test_story_seeds_section_present():
