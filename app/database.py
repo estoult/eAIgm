@@ -306,6 +306,64 @@ class CampaignDB:
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM changes ORDER BY id DESC LIMIT ?", (limit,)).fetchall()]
 
+    # -- dialog rollback (cascade delete) ---------------------------------------
+
+    def turn_for_player_message(self, message_id: int):
+        """The turn a player message started, if any."""
+        row = self.conn.execute("SELECT * FROM turns WHERE player_message_id=?",
+                                (message_id,)).fetchone()
+        return dict(row) if row else None
+
+    def max_version_created_at(self) -> str | None:
+        """Newest file_versions timestamp. Used to test whether a cutoff is
+        'version-clean' (nothing at all was written after it)."""
+        row = self.conn.execute("SELECT MAX(created_at) AS m FROM file_versions").fetchone()
+        return row["m"]
+
+    def paths_modified_since(self, cutoff: str) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT path FROM file_versions WHERE created_at >= ?", (cutoff,)
+        ).fetchall()
+        return [r["path"] for r in rows]
+
+    def latest_version_before(self, path: str, cutoff: str) -> str | None:
+        """Content of the newest version of *path* strictly before *cutoff*."""
+        row = self.conn.execute(
+            "SELECT content FROM file_versions WHERE path=? AND created_at < ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1", (path, cutoff)
+        ).fetchone()
+        return row["content"] if row else None
+
+    def delete_messages_from(self, message_id: int) -> int:
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM messages WHERE id >= ?", (message_id,))
+            return cur.rowcount
+
+    def delete_turns_from(self, turn_id: int) -> int:
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM turns WHERE id >= ?", (turn_id,))
+            return cur.rowcount
+
+    def delete_turns_started_since(self, cutoff: str) -> int:
+        with self.conn:
+            cur = self.conn.execute("DELETE FROM turns WHERE started_at >= ?", (cutoff,))
+            return cur.rowcount
+
+    def prune_records_since(self, cutoff: str) -> dict[str, int]:
+        """Drop version/change/tool-call rows created at or after *cutoff*.
+
+        Run this BEFORE deleting turns: tool_calls carry a foreign key to
+        turns, so their rows must go first to satisfy the constraint.
+        """
+        with self.conn:
+            versions = self.conn.execute(
+                "DELETE FROM file_versions WHERE created_at >= ?", (cutoff,)).rowcount
+            changes = self.conn.execute(
+                "DELETE FROM changes WHERE ts >= ?", (cutoff,)).rowcount
+            tool_calls = self.conn.execute(
+                "DELETE FROM tool_calls WHERE created_at >= ?", (cutoff,)).rowcount
+        return {"versions": versions, "changes": changes, "tool_calls": tool_calls}
+
     # -- images -----------------------------------------------------------------
 
     def add_image(self, path: str, prompt: str, purpose: str, entity_path: str | None,

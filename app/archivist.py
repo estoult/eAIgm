@@ -64,10 +64,14 @@ async def _safe_emit(emit: Emit, event: dict) -> None:
 class ArchivistPass:
     """One bounded coherence pass over the campaign notebook."""
 
-    def __init__(self, campaign, chat_provider, image_provider=None, cfg: dict | None = None):
+    def __init__(self, campaign, chat_provider, image_provider=None, cfg: dict | None = None,
+                 turn_id: int | None = None):
         self.campaign = campaign
         self.provider = chat_provider
         self.image_provider = image_provider
+        # When run automatically after a turn, record file versions against that
+        # turn, so the dialog can later be rolled back with full version fidelity.
+        self.turn_id = turn_id
         cfg = cfg if isinstance(cfg, dict) else {}
         archivist_cfg = cfg.get("archivist", {})
         turn_cfg = cfg.get("turn", {})
@@ -174,7 +178,7 @@ class ArchivistPass:
             messages = self._context()
             tools = TOOLS if getattr(self.provider, "supports_tools", False) else None
             tools_enabled = tools is not None
-            executor = ToolExecutor(self.campaign, self.image_provider, turn_id=None)
+            executor = ToolExecutor(self.campaign, self.image_provider, turn_id=self.turn_id)
             executed_ids: set[str] = set()
 
             while True:

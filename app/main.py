@@ -107,6 +107,13 @@ def _memory_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail=f"Unexpected error: {type(exc).__name__}")
 
 
+# Dialogs created at or after this release carry fully turn-associated file
+# versions (the archivist records against the turn that triggered it), so they
+# can be safely cascade-deleted. Older dialogs may contain notes that were never
+# versioned; deleting those is refused unless their range is version-clean.
+VERSIONED_ERAS_SINCE = "2027-01-02T00:00:00+00:00"
+
+
 def _campaign_info(campaign) -> dict:
     return {"slug": campaign.slug, "name": campaign.name,
             "created_at": campaign.created_at, "turn_state": campaign.db.turn_state}
@@ -255,7 +262,84 @@ def get_state(request: Request, slug: str):
 def get_messages(request: Request, slug: str, after: int = 0, limit: int | None = None):
     with campaign_scope(request, slug) as campaign:
         rows = campaign.db.messages(after_id=after, limit=limit)
+        max_ver = campaign.db.max_version_created_at()
+        for row in rows:
+            # A player dialog is deletable when its era is fully turn-associated
+            # (VERSIONED_ERAS_SINCE) or when nothing at all was written after it
+            # (version-clean: a rollback would have no notes to revert).
+            row["deletable"] = (
+                row["role"] == "player"
+                and (row["created_at"] >= VERSIONED_ERAS_SINCE
+                     or max_ver is None or max_ver < row["created_at"])
+            )
         return {"messages": rows, "last_id": campaign.db.last_message_id()}
+
+
+@app.delete("/api/campaigns/{slug}/messages/{message_id}")
+def delete_message(request: Request, slug: str, message_id: int, confirm: bool = False):
+    """Cascade-delete a player dialog and everything below it.
+
+    The campaign notebook is reverted to its state at that point: files written
+    after the dialog go back to their previous version, files created after it
+    are removed, and version/change/tool-call rows after it are pruned.
+    """
+    if not confirm:
+        raise HTTPException(status_code=400, detail="confirm=true is required")
+    with campaign_scope(request, slug) as campaign:
+        require_idle(campaign)
+        db = campaign.db
+        msg = db.get_message(message_id)
+        if msg is None:
+            raise HTTPException(status_code=404, detail="No such message")
+        if msg["role"] != "player":
+            raise HTTPException(status_code=409,
+                                detail="Only player dialogs can be deleted")
+        cutoff = msg["created_at"]
+        max_ver = db.max_version_created_at()
+        version_clean = max_ver is None or max_ver < cutoff
+        if cutoff < VERSIONED_ERAS_SINCE and not version_clean:
+            raise HTTPException(status_code=409, detail=(
+                "This dialog predates per-turn version tracking, so the story "
+                "notes written after it cannot be safely reverted. Only newer "
+                "dialogs — or dialogs with no notes written after them — can "
+                "be deleted."))
+
+        # Plan the notebook revert BEFORE touching anything.
+        turn = db.turn_for_player_message(message_id)
+        affected = db.paths_modified_since(cutoff)
+        restore: dict[str, str] = {}
+        for p in affected:
+            content = db.latest_version_before(p, cutoff)
+            if content is not None:
+                restore[p] = content
+        remove_files = [p for p in affected if p not in restore]
+
+        # Delete the conversation and the versioned records. tool_calls carry a
+        # foreign key to turns, so they are pruned before the turns go.
+        n_msgs = db.delete_messages_from(message_id)
+        pruned = db.prune_records_since(cutoff)
+        if turn is not None:
+            n_turns = db.delete_turns_from(turn["id"])
+        else:
+            n_turns = db.delete_turns_started_since(cutoff)
+        db.add_change("system", "rollback", "",
+                      f"deleted dialog {message_id} and below ({n_msgs} messages, "
+                      f"{n_turns} turns); reverted {len(restore)} file(s), "
+                      f"removed {len(remove_files)}")
+
+        # Apply the notebook revert.
+        for p, content in restore.items():
+            campaign.store.write(p, content, author="system", op="restore",
+                                 detail=f"rollback: reverted to before dialog {message_id}")
+        for p in remove_files:
+            try:
+                campaign.store.delete(p, confirm=True, author="system")
+            except FileNotFoundError:
+                pass
+
+        return {"ok": True, "deleted_messages": n_msgs, "deleted_turns": n_turns,
+                "restored_files": sorted(restore), "removed_files": sorted(remove_files),
+                "pruned": pruned}
 
 
 # ---------------------------------------------------------------------- turns
@@ -295,7 +379,8 @@ def _turn_stream_response(request: Request, slug: str, run_kwargs: dict) -> Stre
                 # into an error. Only runs after a clean turn (nothing new to
                 # record after an error or a cancellation).
                 if isinstance(result, dict) and result.get("status") == "complete":
-                    archivist = ArchivistPass(campaign, provider, image_provider, cfg)
+                    archivist = ArchivistPass(campaign, provider, image_provider, cfg,
+                                              turn_id=result.get("turn_id"))
                     request.app.state.archivists[slug] = archivist
                     try:
                         await archivist.run(emit=emit)

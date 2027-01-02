@@ -488,3 +488,142 @@ def test_player_ui_write_over_cap_is_allowed(client, slug):
                     json={"path": "Characters/big.md", "content": "x" * 5000})
     assert r.status_code == 200
     assert r.json()["size_info"]["pct"] >= 200
+
+
+# ---------------------------------------------------- dialog rollback (delete)
+
+
+def _seed_player_dialog(db, content="I do the thing"):
+    """Add a player message (timestamped now) plus its turn → (message_id, turn_id)."""
+    pid = db.add_message("player", "narrative", content)
+    tid = db.create_turn(model="test", player_message_id=pid)
+    db.finish_turn(tid, "complete")
+    return pid, tid
+
+
+def _age_campaign_versions(db):
+    """Backdate every existing (campaign-creation) version to 2020 so they all
+    predate a dialog seeded at 'now' — the creation versions then become the
+    natural 'before' state for a revert."""
+    db.conn.execute("UPDATE file_versions SET created_at='2020-01-01T00:00:00+00:00'")
+    db.conn.commit()
+
+
+def test_delete_message_requires_confirm(client, slug):
+    c = CampaignService().open(slug)
+    pid, _ = _seed_player_dialog(c.db)
+    c.close()
+    r = client.delete(f"/api/campaigns/{slug}/messages/{pid}")
+    assert r.status_code == 400
+
+
+def test_delete_message_404_for_unknown(client, slug):
+    r = client.delete(f"/api/campaigns/{slug}/messages/999999?confirm=true")
+    assert r.status_code == 404
+
+
+def test_delete_message_rejects_gm_messages(client, slug, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2000-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    pid, tid = _seed_player_dialog(c.db)
+    gid = c.db.add_message("gm", "narrative", "reply", turn_id=tid)
+    c.close()
+    r = client.delete(f"/api/campaigns/{slug}/messages/{gid}?confirm=true")
+    assert r.status_code == 409
+
+
+def test_delete_message_cascade_reverts_files(client, slug, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2000-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    db, store = c.db, c.store
+    path = "World/premise.md"
+    base = store.read(path).content
+    _age_campaign_versions(db)  # creation files now predate the dialog
+    pid, tid = _seed_player_dialog(db)
+    gid = db.add_message("gm", "narrative", "reply", turn_id=tid)
+    # An archivist-style write AFTER the dialog (a new version, timestamped now).
+    store.write(path, base + "\nAfter the dialog.\n", author="gm", op="update", turn_id=tid)
+    c.close()
+
+    r = client.delete(f"/api/campaigns/{slug}/messages/{pid}?confirm=true")
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["deleted_messages"] == 2
+    assert data["deleted_turns"] == 1
+    assert path in data["restored_files"]
+
+    c = CampaignService().open(slug)
+    assert c.db.get_message(pid) is None
+    assert c.db.get_message(gid) is None
+    assert c.db.get_turn(tid) is None
+    assert c.store.read(path).content == base  # restored to its pre-dialog content
+    c.close()
+
+
+def test_delete_message_removes_file_created_after(client, slug, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2000-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    _age_campaign_versions(c.db)
+    pid, tid = _seed_player_dialog(c.db)
+    c.db.add_message("gm", "narrative", "reply", turn_id=tid)
+    # A file CREATED after the dialog.
+    c.store.create("Journal/late_note.md", "A late note.\n", author="gm", turn_id=tid)
+    c.close()
+
+    r = client.delete(f"/api/campaigns/{slug}/messages/{pid}?confirm=true")
+    assert r.status_code == 200, r.text
+    assert "Journal/late_note.md" in r.json()["removed_files"]
+
+    c = CampaignService().open(slug)
+    assert not (c.path / "Journal" / "late_note.md").exists()
+    c.close()
+
+
+def test_delete_message_gates_old_untracked_dialog(client, slug, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2999-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    # An old (backdated) player dialog...
+    with c.db.conn:
+        c.db.conn.execute(
+            "INSERT INTO messages (id, turn_id, role, kind, content, image_path, created_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (9005, None, "player", "narrative", "old dialog", None, "2020-01-01T00:00:00+00:00"))
+    # ...with a version written after it, so the range is NOT version-clean.
+    c.store.write("World/premise.md",
+                  c.store.read("World/premise.md").content + "\nnewer.\n",
+                  author="gm", op="update")
+    c.close()
+
+    r = client.delete(f"/api/campaigns/{slug}/messages/9005?confirm=true")
+    assert r.status_code == 409  # gated: old era + notes written after it
+
+
+def test_delete_message_version_clean_old_dialog_allowed(client, slug, monkeypatch):
+    # Old era, but nothing was written after the dialog → safe to delete.
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2999-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    _age_campaign_versions(c.db)        # all versions at 2020 …
+    pid, _ = _seed_player_dialog(c.db)  # … dialog at 'now' → version-clean
+    c.close()
+
+    r = client.delete(f"/api/campaigns/{slug}/messages/{pid}?confirm=true")
+    assert r.status_code == 200, r.text
+    assert r.json()["deleted_messages"] == 1
+
+
+def test_messages_include_deletable_flag(client, slug, monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m, "VERSIONED_ERAS_SINCE", "2000-01-01T00:00:00+00:00")
+    c = CampaignService().open(slug)
+    pid, tid = _seed_player_dialog(c.db)
+    gid = c.db.add_message("gm", "narrative", "reply", turn_id=tid)
+    c.close()
+    rows = client.get(f"/api/campaigns/{slug}/messages").json()["messages"]
+    by_id = {r["id"]: r for r in rows}
+    assert by_id[pid]["deletable"] is True
+    assert by_id[gid]["deletable"] is False

@@ -51,6 +51,8 @@ export const api = {
   getState: (slug) => req("GET", `/api/campaigns/${enc(slug)}/state`),
   getMessages: (slug, after = 0) =>
     req("GET", `/api/campaigns/${enc(slug)}/messages?after=${after}`),
+  deleteMessage: (slug, messageId) =>
+    req("DELETE", `/api/campaigns/${enc(slug)}/messages/${messageId}?confirm=true`),
 
   getTree: (slug) => req("GET", `/api/campaigns/${enc(slug)}/files/tree`),
   getFile: (slug, path) =>

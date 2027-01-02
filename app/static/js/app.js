@@ -507,9 +507,17 @@ async function resolveWiki(target) {
 
 function messageNode(m) {
   if (m.role === "player") {
-    return el("div", { class: "msg player" },
+    const kids = [
       el("div", { class: "msg-label", text: "You" }),
-      el("div", { class: "msg-body", text: m.content }));
+      el("div", { class: "msg-body", text: m.content }),
+    ];
+    if (m.deletable && m.id > 0) {
+      kids.push(el("button", {
+        class: "msg-delete", title: "Delete this message and everything below it",
+        text: "🗑", onclick: (e) => { e.stopPropagation(); deleteMessageFlow(m); },
+      }));
+    }
+    return el("div", { class: "msg player" }, ...kids);
   }
   if (m.role === "gm") {
     return el("div", { class: "msg gm" },
@@ -517,6 +525,29 @@ function messageNode(m) {
   }
   return el("div", { class: `msg system${m.kind === "error" ? " error" : ""}` },
     el("div", { class: "msg-body", text: m.content }));
+}
+
+/* Delete a player dialog and everything below it (cascade + version revert). */
+async function deleteMessageFlow(m) {
+  if (!S.slug || S.busy) return;
+  const below = S.messages.filter((x) => x.id > m.id).length;
+  const ok = await confirmModal({
+    title: "Delete this dialog?",
+    message:
+      `This deletes your message and the ${below} message${below === 1 ? "" : "s"} below it.\n\n` +
+      `Story notes written after this point will be reverted to their earlier state, ` +
+      `and files created after it will be removed. This cannot be undone from here.`,
+    confirmLabel: "Delete",
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await api.deleteMessage(S.slug, m.id);
+    toast(`Deleted ${res.deleted_messages} message(s); reverted ${res.restored_files.length} file(s).`, "info");
+    await refreshAll();
+  } catch (e) {
+    toast(`Delete failed: ${e.message}`, "error");
+  }
 }
 
 function renderTranscript() {
